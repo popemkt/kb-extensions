@@ -4,7 +4,8 @@
   "description": "kb's extension marketplace: its checks' tooling",
   "license": "MIT",
   "scripts": {
-    "check": "scripts/check"
+    "check": "scripts/check",
+    "test": "bun test"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",

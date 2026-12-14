@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { KittyExpense, KittyMember } from "../../extensions/kitty/kitty/schema.ts";
 import {
   filterAndSortExpenses,
+  filterChipLabel,
   groupExpensesByDay,
   parseSearchQuery,
   summarizeExpenses,
@@ -183,5 +184,12 @@ describe("Kitty ledger search parser & filtering", () => {
       totalSpending: 20420,
       yourShare: 6300,
     });
+  });
+
+  test("formats min/max amount filter chip labels using currency decimals (JPY 0dp, EUR 2dp, KWD 3dp)", () => {
+    expect(filterChipLabel({ kind: "minAmount", minor: 2000 }, MEMBERS, "m.me", "EUR")).toBe("Over €20");
+    expect(filterChipLabel({ kind: "minAmount", minor: 2050 }, MEMBERS, "m.me", "EUR")).toBe("Over €20.50");
+    expect(filterChipLabel({ kind: "minAmount", minor: 1500 }, MEMBERS, "m.me", "JPY")).toBe("Over ¥1500");
+    expect(filterChipLabel({ kind: "maxAmount", minor: 1250 }, MEMBERS, "m.me", "KWD")).toBe("Under KWD 1.250");
   });
 });

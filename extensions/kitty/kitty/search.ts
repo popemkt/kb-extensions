@@ -1,5 +1,5 @@
 import type { NodeId } from "kb-ext-sdk";
-import { currencySymbol, toMinorUnits } from "./money.ts";
+import { currencyDecimals, currencySymbol, fromMinorUnits, toMinorUnits } from "./money.ts";
 import type { ExpenseCategory, ExpenseVia, KittyExpense, KittyMember } from "./model.ts";
 
 export type LedgerFilterChip =
@@ -234,10 +234,18 @@ export function filterChipLabel(
       return chip.memberId === callerMemberId ? "Involves me" : `Involves ${nameOf(chip.memberId)}`;
     case "category":
       return `Category #${chip.category.toLowerCase()}`;
-    case "minAmount":
-      return `Over ${sym}${(chip.minor / 100).toFixed(chip.minor % 100 === 0 ? 0 : 2)}`;
-    case "maxAmount":
-      return `Under ${sym}${(chip.minor / 100).toFixed(chip.minor % 100 === 0 ? 0 : 2)}`;
+    case "minAmount": {
+      const dec = currencyDecimals(baseCurrency);
+      const divisor = 10 ** dec;
+      const major = fromMinorUnits(chip.minor, baseCurrency);
+      return `Over ${sym}${major.toFixed(chip.minor % divisor === 0 ? 0 : dec)}`;
+    }
+    case "maxAmount": {
+      const dec = currencyDecimals(baseCurrency);
+      const divisor = 10 ** dec;
+      const major = fromMinorUnits(chip.minor, baseCurrency);
+      return `Under ${sym}${major.toFixed(chip.minor % divisor === 0 ? 0 : dec)}`;
+    }
     case "source": {
       const labels: Record<ExpenseVia, string> = {
         scan: "receipt scan",

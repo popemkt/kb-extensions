@@ -56,6 +56,108 @@ export function fromMinorUnits(minor: number, currency: string): number {
 }
 
 /**
+ * Parse a user-typed major-unit money string into integer minor units for `currency`.
+ * - Rejects negative numbers and excess decimal places (never silently rounds).
+ * - Accepts comma as decimal separator (e.g. "12,34" -> 1234 for EUR) and handles
+ *   mixed thousands/decimal separators ("1,234.56" and "1.234,56").
+ */
+export function parseMoneyInput(
+  raw: string,
+  currency: string,
+  options?: { readonly allowZero?: boolean },
+): { readonly ok: true; readonly minor: number } | { readonly ok: false; readonly reason: string } {
+  const decimals = currencyDecimals(currency);
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, reason: "Enter an amount" };
+  const stripped = trimmed
+    .replace(/^[A-Za-z€$£¥₹₩₪₫฿₴₦₱\s]+/, "")
+    .replace(/[A-Za-z€$£¥₹₩₪₫฿₴₦₱\s]+$/, "");
+  if (!stripped) return { ok: false, reason: "Amount must be a number" };
+  if (stripped.startsWith("-")) {
+    return { ok: false, reason: "Amount cannot be negative" };
+  }
+  if (!/^\d[\d.,]*$/.test(stripped)) {
+    return { ok: false, reason: "Amount must be a valid number" };
+  }
+
+  let normalized = stripped;
+  const hasDot = stripped.includes(".");
+  const hasComma = stripped.includes(",");
+
+  if (hasDot && hasComma) {
+    const lastDot = stripped.lastIndexOf(".");
+    const lastComma = stripped.lastIndexOf(",");
+    if (lastComma > lastDot) {
+      normalized = stripped.replace(/\./g, "").replace(",", ".");
+    } else {
+      normalized = stripped.replace(/,/g, "");
+    }
+  } else if (hasComma) {
+    const parts = stripped.split(",");
+    if (parts.length > 2) {
+      if (!parts.slice(1).every((p) => p.length === 3)) {
+        return { ok: false, reason: "Amount must be a valid number" };
+      }
+      normalized = parts.join("");
+    } else {
+      const frac = parts[1] ?? "";
+      if (decimals === 0 && frac.length === 3) {
+        normalized = `${parts[0]}${frac}`;
+      } else {
+        normalized = `${parts[0]}.${frac}`;
+      }
+    }
+  } else if (hasDot) {
+    const parts = stripped.split(".");
+    if (parts.length > 2) {
+      if (!parts.slice(1).every((p) => p.length === 3)) {
+        return { ok: false, reason: "Amount must be a valid number" };
+      }
+      normalized = parts.join("");
+    }
+  }
+
+  const [intPart = "0", fracPart = ""] = normalized.split(".");
+  if (fracPart.length > decimals) {
+    return {
+      ok: false,
+      reason:
+        decimals === 0
+          ? `${currency.toUpperCase()} does not use decimal places`
+          : `${currency.toUpperCase()} allows at most ${decimals} decimal places`,
+    };
+  }
+  const paddedFrac = fracPart.padEnd(decimals, "0");
+  const minorStr = decimals === 0 ? intPart : `${intPart}${paddedFrac}`;
+  const minor = Number(minorStr);
+  if (!Number.isSafeInteger(minor) || minor < 0) {
+    return { ok: false, reason: "Amount is out of range" };
+  }
+  if (!options?.allowZero && minor === 0) {
+    return { ok: false, reason: "Amount must be greater than zero" };
+  }
+  return { ok: true, minor };
+}
+
+/**
+ * Currency/scale-neutral minor-unit parser used by the `kitty.money` ValueKindSpec
+ * whenever a value is serialized or pasted outside MoneySurface.
+ */
+export function parseMinorUnitText(
+  text: string,
+): { readonly ok: true; readonly minor: number } | { readonly ok: false; readonly reason: string } {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false, reason: "Amount must be a non-negative integer in minor units" };
+  }
+  const v = Number(trimmed);
+  if (!Number.isSafeInteger(v) || v < 0) {
+    return { ok: false, reason: "Amount is out of range" };
+  }
+  return { ok: true, minor: v };
+}
+
+/**
  * Convert an integer minor-unit amount in `fromCurrency` to integer minor units in `toCurrency`
  * using `rate` (major units of `toCurrency` per 1 major unit of `fromCurrency`).
  */
@@ -240,6 +342,11 @@ export function computeSettleUpPlan(
   const nonZero = balances.filter((b) => b.net !== 0);
   if (nonZero.length === 0) return [];
 
+  const totalNet = nonZero.reduce((acc, b) => acc + b.net, 0);
+  if (totalNet !== 0) {
+    throw new RangeError(`Net balances must sum to zero (got ${totalNet})`);
+  }
+
   // Exact zero-sum subset partitioning for small-to-medium groups (<= 14 active members)
   if (nonZero.length <= 14) {
     const subsets = partitionZeroSumSubsets(nonZero);
@@ -293,7 +400,7 @@ function partitionZeroSumSubsets(
 ): (readonly Pick<MemberBalance, "memberId" | "net">[])[] {
   const n = entries.length;
   const fullMask = (1 << n) - 1;
-  const sums = new Int32Array(1 << n);
+  const sums = new Float64Array(1 << n);
 
   for (let mask = 1; mask <= fullMask; mask++) {
     const lsb = mask & -mask;
@@ -301,9 +408,8 @@ function partitionZeroSumSubsets(
     sums[mask] = (sums[mask ^ lsb] ?? 0) + (entries[bit]?.net ?? 0);
   }
 
-  // If total does not sum to 0 (e.g. malformed test input), fall back to single partition
   if (sums[fullMask] !== 0) {
-    return [entries];
+    throw new RangeError(`Net balances must sum to zero (got ${sums[fullMask]})`);
   }
 
   const dp = new Int8Array(1 << n);

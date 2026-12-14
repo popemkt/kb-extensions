@@ -5,6 +5,7 @@ import {
   resolveFxRate,
   type FetchLike,
 } from "../../extensions/kitty/kitty/fx.ts";
+import { rememberedFxRates } from "../../extensions/kitty/kitty/ledger.ts";
 
 describe("Kitty FX resolution (Frankfurter ECB, stubbed HTTP)", () => {
   test("same currency returns rate 1 without making any HTTP call", async () => {
@@ -141,5 +142,36 @@ describe("Kitty FX resolution (Frankfurter ECB, stubbed HTTP)", () => {
     expect(calls).toBe(0);
     expect(res.source).toBe("group-last");
     expect(res.rate).toBe(0.92);
+  });
+
+  test("rememberedFxRates ignores voided and draft expenses", () => {
+    const base = {
+      groupId: "g.1",
+      description: "Test",
+      origAmount: 10000,
+      origCurrency: "USD",
+      amount: 9200,
+      fxSource: "frankfurter" as const,
+      payerId: "m.ana",
+      category: "Food" as const,
+      via: "chat" as const,
+      kind: "expense" as const,
+      receipt: null,
+      createdById: "m.ana",
+      shares: [],
+      items: [],
+      edits: [],
+    };
+    const rates = rememberedFxRates(
+      [
+        { ...base, id: "e.1", date: "2026-05-10", fxRate: 0.91, fxDate: "2026-05-10", status: "confirmed", voided: false },
+        { ...base, id: "e.2", date: "2026-05-15", fxRate: 0.99, fxDate: "2026-05-15", status: "confirmed", voided: true },
+        { ...base, id: "e.3", date: "2026-05-16", fxRate: 0.85, fxDate: "2026-05-16", status: "draft", voided: false },
+      ],
+      "EUR",
+    );
+    expect(rates).toEqual({
+      "USD->EUR": { rate: 0.91, date: "2026-05-10" },
+    });
   });
 });

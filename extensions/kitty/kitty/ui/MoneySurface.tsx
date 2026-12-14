@@ -5,21 +5,29 @@ import {
   type ValueKindSpec,
   type ValueSurfaceProps,
 } from "kb-ext-sdk/page";
-import { currencyDecimals, formatMinor, fromMinorUnits, toMinorUnits } from "../money.ts";
+import {
+  currencyDecimals,
+  formatMinor,
+  fromMinorUnits,
+  parseMinorUnitText,
+  parseMoneyInput,
+} from "../money.ts";
 import { KITTY_FIELDS } from "../schema.ts";
 
-function parseMajorToMinor(raw: string, currency: string): ParsedValue {
-  const cleaned = raw.trim().replace(/^[^\d.-]+/, "").replace(/,/g, "");
-  if (!cleaned) return { ok: false, reason: "Enter an amount" };
-  const major = Number(cleaned);
-  if (!Number.isFinite(major)) return { ok: false, reason: "Amount must be a number" };
-  return { ok: true, value: { t: "num", v: toMinorUnits(major, currency) } };
-}
-
+/**
+ * Currency-neutral spec for `kitty.money`: reads and parses exact integer minor units
+ * so any path that bypasses MoneySurface (paste, copy, raw slot text) matches the
+ * store's integer minor-unit truth without assuming EUR.
+ */
 export const MONEY_VALUE_SPEC: ValueKindSpec = {
   editor: "caret",
-  text: (value) => (value.t === "num" ? fromMinorUnits(value.v, "EUR").toFixed(2) : ""),
-  parse: (text) => parseMajorToMinor(text, "EUR"),
+  text: (value) => (value.t === "num" ? String(value.v) : ""),
+  parse: (text) => {
+    const parsed = parseMinorUnitText(text);
+    return parsed.ok
+      ? { ok: true, value: { t: "num", v: parsed.minor } }
+      : { ok: false, reason: parsed.reason };
+  },
   isBlank: (value) => value.t !== "num",
   layout: "stack",
   follow: () => null,
@@ -35,10 +43,17 @@ function strProp(
     : null;
 }
 
+function parseFieldMajor(raw: string, currency: string, allowZero: boolean): ParsedValue {
+  const res = parseMoneyInput(raw, currency, { allowZero });
+  return res.ok
+    ? { ok: true, value: { t: "num", v: res.minor } }
+    : { ok: false, reason: res.reason };
+}
+
 /**
  * Value surface for Kitty's `kitty.money` field type:
  * stores exact integer minor units (`{ t: "num", v: 36000 }`) while displaying
- * formatted currency (`€360.00`) resolved from the holder node / parent group.
+ * formatted currency (`€360.00`) styled identically to kb's built-in `.kb-text` field values.
  */
 export function MoneySurface({
   value,
@@ -82,6 +97,11 @@ export function MoneySurface({
     );
   })();
 
+  const allowZero =
+    fieldId === KITTY_FIELDS.shareAmount ||
+    fieldId === KITTY_FIELDS.exactAmount ||
+    fieldId === KITTY_FIELDS.itemAmount;
+
   const decimals = currencyDecimals(currency);
   const initialText =
     value.t === "num" ? fromMinorUnits(value.v, currency).toFixed(decimals) : "";
@@ -100,6 +120,13 @@ export function MoneySurface({
     }
   }, [editing, initialText]);
 
+  const textRoleStyle: React.CSSProperties = {
+    fontSize: "var(--type-body, 14.5px)",
+    lineHeight: "var(--kb-text-leading, 1.6)",
+    fontWeight: "var(--kb-text-weight, 400)",
+    fontVariantNumeric: "tabular-nums",
+  };
+
   if (editing) {
     const commit = () => {
       if (committedRef.current) return;
@@ -109,7 +136,7 @@ export function MoneySurface({
         onEnd({ ok: false, reason: "Empty" }, "");
         return;
       }
-      onEnd(parseMajorToMinor(trimmed, currency), trimmed);
+      onEnd(parseFieldMajor(trimmed, currency, allowZero), trimmed);
     };
 
     return (
@@ -118,6 +145,7 @@ export function MoneySurface({
         type="text"
         inputMode="decimal"
         aria-label={`Amount in ${currency}`}
+        className="kb-text px-1 tabular-nums text-foreground/70"
         value={draft}
         onChange={(ev) => setDraft(ev.target.value)}
         onBlur={commit}
@@ -134,15 +162,15 @@ export function MoneySurface({
           }
         }}
         style={{
+          ...textRoleStyle,
           width: "100%",
           minWidth: "72px",
-          padding: "1px 4px",
+          padding: "0 4px",
           margin: 0,
           border: 0,
           outline: "none",
           background: "transparent",
-          font: "inherit",
-          fontVariantNumeric: "tabular-nums",
+          fontFamily: "inherit",
           color: "inherit",
         }}
       />
@@ -151,14 +179,20 @@ export function MoneySurface({
 
   if (blank || value.t !== "num") {
     return (
-      <span style={{ color: "var(--faint-foreground)", fontStyle: "italic" }}>
+      <span
+        className="kb-text px-1 text-foreground/25 italic"
+        style={{ ...textRoleStyle, display: "inline-block" }}
+      >
         {placeholder ?? "Empty"}
       </span>
     );
   }
 
   return (
-    <span style={{ fontVariantNumeric: "tabular-nums" }}>
+    <span
+      className="kb-text px-1 tabular-nums text-foreground/70"
+      style={{ ...textRoleStyle, display: "inline-block" }}
+    >
       {formatMinor(value.v, currency)}
     </span>
   );

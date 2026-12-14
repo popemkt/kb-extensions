@@ -40,6 +40,7 @@ import {
   decodeGroup,
   decodeMember,
   nodeHasTag,
+  normalizeEditPatch,
   rememberedFxRates,
   strPropOf,
   type RawNodeLike,
@@ -273,7 +274,7 @@ const loadExpenseWithParentGroup = Effect.fn("kitty.loadExpense")(function* (exp
 
   // Find parent #kitty-group via datalog if possible
   const queryReceipt = yield* invokeAction("graph.query", {
-    query: `[:find ?gid :where [?t :node/id "${KITTY_TAGS.group}"] [?g :f/sys.f.type ?t] [?e :node/id "${expenseId}"] [?g :node/child ?e] [?g :node/id ?gid]]`,
+    query: `[:find ?gid :where [?t :node/id ${JSON.stringify(KITTY_TAGS.group)}] [?g :f/sys.f.type ?t] [?e :node/id ${JSON.stringify(expenseId)}] [?g :node/child ?e] [?g :node/id ?gid]]`,
   });
   let groupId: NodeId | null = null;
   let members: KittyMember[] = [];
@@ -520,10 +521,10 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
     const fxSource: FxRateSource =
       s.fxSource ??
       (!isForeign ? "same-currency" : s.fxRate !== undefined ? "manual" : (resolvedFx?.source ?? "manual"));
-    const origAmount = Math.round(s.origAmount);
-    if (!Number.isInteger(origAmount) || origAmount <= 0) {
+    if (!Number.isInteger(s.origAmount) || s.origAmount <= 0) {
       return yield* Effect.fail(coded("invalid_input", "origAmount must be a positive integer in minor units"));
     }
+    const origAmount = s.origAmount;
     const amount = isForeign ? convertMinorUnits(origAmount, origCurrency, group.currency, fxRate) : origAmount;
     const weights = s.shares.map((sh) => ({ memberId: sh.memberId, weight: sh.weight ?? 1 }));
     const computedShares = computeWeightedShares(amount, weights, s.payerId);
@@ -766,10 +767,10 @@ const addEffect = Effect.fn("ext.kitty.add")(function* (input: AddInput) {
     return yield* Effect.fail(coded("invalid_input", `Payer ${input.payerId} is not a member of group ${group.id}`));
   }
   const origCurrency = (input.origCurrency ?? group.currency).toUpperCase();
-  const origAmount = Math.round(input.origAmount);
-  if (!Number.isInteger(origAmount) || origAmount <= 0) {
+  if (!Number.isInteger(input.origAmount) || input.origAmount <= 0) {
     return yield* Effect.fail(coded("invalid_input", "origAmount must be a positive integer in minor units"));
   }
+  const origAmount = input.origAmount;
   const fxRate = input.fxRate ?? 1;
   if (!Number.isFinite(fxRate) || fxRate <= 0) {
     return yield* Effect.fail(coded("invalid_input", "fxRate must be a positive number"));
@@ -777,9 +778,12 @@ const addEffect = Effect.fn("ext.kitty.add")(function* (input: AddInput) {
   const today = todayIso();
   const date = input.date ?? today;
   const fxDate = input.fxDate ?? date.slice(0, 10);
+  if (input.amount !== undefined && (!Number.isInteger(input.amount) || input.amount <= 0)) {
+    return yield* Effect.fail(coded("invalid_input", "amount must be a positive integer in minor units"));
+  }
   const amount =
     input.amount !== undefined
-      ? Math.round(input.amount)
+      ? input.amount
       : convertMinorUnits(origAmount, origCurrency, group.currency, fxRate);
   if (!Number.isInteger(amount) || amount <= 0) {
     return yield* Effect.fail(coded("invalid_input", "amount must be a positive integer in minor units"));
@@ -867,60 +871,30 @@ interface EditInput {
 }
 
 const editEffect = Effect.fn("ext.kitty.edit")(function* (input: EditInput) {
-  const { expense, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  const { expense, groupId, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  if (groupId === null) {
+    return yield* Effect.fail(
+      coded("invalid_input", `Expense ${expense.id} is not attached to a #kitty-group`),
+    );
+  }
   const person = yield* currentPerson();
   const callerMember = matchMemberForPerson(person, members);
   const whoName = callerMember?.name ?? person?.name ?? "Person";
 
-  const normalizedPatch: {
-    description?: string;
-    date?: string;
-    amount?: number;
-    origAmount?: number;
-    origCurrency?: string;
-    fxRate?: number;
-    fxDate?: string;
-    fxSource?: FxRateSource;
-    payerId?: NodeId;
-    category?: ExpenseCategory;
-    shares?: readonly { readonly memberId: NodeId; readonly weight: number }[];
-  } = {};
-
-  if (input.patch.description !== undefined) normalizedPatch.description = input.patch.description.trim();
-  if (input.patch.date !== undefined) normalizedPatch.date = input.patch.date;
-  if (input.patch.amount !== undefined) {
-    if (!Number.isInteger(input.patch.amount) || input.patch.amount <= 0) {
-      return yield* Effect.fail(coded("invalid_input", "amount must be a positive integer in minor units"));
-    }
-    normalizedPatch.amount = input.patch.amount;
-  }
-  if (input.patch.origAmount !== undefined) {
-    if (!Number.isInteger(input.patch.origAmount) || input.patch.origAmount <= 0) {
-      return yield* Effect.fail(coded("invalid_input", "origAmount must be a positive integer in minor units"));
-    }
-    normalizedPatch.origAmount = input.patch.origAmount;
-  }
-  if (input.patch.origCurrency !== undefined) normalizedPatch.origCurrency = input.patch.origCurrency;
-  if (input.patch.fxRate !== undefined) normalizedPatch.fxRate = input.patch.fxRate;
-  if (input.patch.fxDate !== undefined) normalizedPatch.fxDate = input.patch.fxDate;
-  if (input.patch.fxSource !== undefined) normalizedPatch.fxSource = input.patch.fxSource;
-  if (input.patch.payerId !== undefined) normalizedPatch.payerId = input.patch.payerId;
-  if (input.patch.category !== undefined) {
-    normalizedPatch.category = input.patch.category as ExpenseCategory;
-  }
-  if (input.patch.shares !== undefined) {
-    if (input.patch.shares.length === 0) {
-      return yield* Effect.fail(coded("invalid_input", "At least one share is required"));
-    }
-    normalizedPatch.shares = input.patch.shares.map((s) => ({
-      memberId: s.memberId,
-      weight: s.weight ?? 1,
-    }));
+  const normalized = normalizeEditPatch({
+    expense,
+    rawPatch: input.patch,
+    members,
+    baseCurrency,
+    groupId,
+  });
+  if (!normalized.ok) {
+    return yield* Effect.fail(coded("invalid_input", normalized.error));
   }
 
   const batch = buildEditExpenseBatch({
     expense,
-    patch: normalizedPatch,
+    patch: normalized.patch,
     kind: "edit",
     via: input.via ?? "person",
     whoId: callerMember?.id ?? null,
@@ -952,7 +926,12 @@ const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
   readonly expenseId: string;
   readonly editId: string;
 }) {
-  const { expense, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  const { expense, groupId, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  if (groupId === null) {
+    return yield* Effect.fail(
+      coded("invalid_input", `Expense ${expense.id} is not attached to a #kitty-group`),
+    );
+  }
   const target = expense.edits.find((ed) => ed.id === input.editId);
   if (target === undefined) {
     return yield* Effect.fail(coded("not_found", `Edit record ${input.editId} not found on expense ${expense.id}`));
@@ -1043,7 +1022,12 @@ const voidEffect = Effect.fn("ext.kitty.void")(function* (input: {
   readonly via?: EditVia;
   readonly prompt?: string;
 }) {
-  const { expense, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  const { expense, groupId, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  if (groupId === null) {
+    return yield* Effect.fail(
+      coded("invalid_input", `Expense ${expense.id} is not attached to a #kitty-group`),
+    );
+  }
   if (expense.voided) {
     return yield* Effect.fail(coded("conflict", `Expense ${expense.id} is already voided`));
   }
@@ -1079,7 +1063,12 @@ const restoreEffect = Effect.fn("ext.kitty.restore")(function* (input: {
   readonly via?: EditVia;
   readonly prompt?: string;
 }) {
-  const { expense, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  const { expense, groupId, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  if (groupId === null) {
+    return yield* Effect.fail(
+      coded("invalid_input", `Expense ${expense.id} is not attached to a #kitty-group`),
+    );
+  }
   if (!expense.voided) {
     return yield* Effect.fail(coded("conflict", `Expense ${expense.id} is not voided`));
   }
@@ -1126,10 +1115,10 @@ const settleEffect = Effect.fn("ext.kitty.settle")(function* (input: {
   if (fromMember === undefined || toMember === undefined) {
     return yield* Effect.fail(coded("invalid_input", "Both settle-up members must belong to the group"));
   }
-  const amount = Math.round(input.amount);
-  if (!Number.isInteger(amount) || amount <= 0) {
+  if (!Number.isInteger(input.amount) || input.amount <= 0) {
     return yield* Effect.fail(coded("invalid_input", "Settle-up amount must be a positive integer in minor units"));
   }
+  const amount = input.amount;
   const person = yield* currentPerson();
   const callerMember = matchMemberForPerson(person, members);
   const date = input.date ?? todayIso();

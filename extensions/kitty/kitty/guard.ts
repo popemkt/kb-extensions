@@ -4,6 +4,12 @@ import { KITTY_FIELDS, KITTY_TAGS } from "./model.ts";
 const VALID_EDIT_KINDS = new Set(["edit", "revert", "void", "restore"]);
 const VALID_EDIT_VIAS = new Set(["agent", "person", "settle-up"]);
 
+export const KITTY_REFUSAL_PREFIX = "Kept by Kitty — change it in Kitty.";
+
+function refuse(clause: string): string {
+  return `${KITTY_REFUSAL_PREFIX} ${clause}`;
+}
+
 /** Fields on #kitty-expense whose modification on a confirmed expense requires a #kitty-edit. */
 const GUARDED_EXPENSE_FIELDS: readonly NodeId[] = [
   KITTY_FIELDS.date,
@@ -121,7 +127,31 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
           // if the expense still exists, it is being moved/reparented out of its group.
           if (childAfter !== undefined) {
             const groupLabel = before.text.trim() || before.id;
-            return `Kept by Kitty — change it in Kitty. Moving an expense would take it out of ${groupLabel}.`;
+            return refuse(`Moving an expense would take it out of ${groupLabel}.`);
+          }
+        }
+      }
+    }
+
+    // 0b. Prevent moving/reparenting a #kitty-share out of a confirmed #kitty-expense
+    if (
+      before !== undefined &&
+      hasTag(before, KITTY_TAGS.expense) &&
+      strProp(before, KITTY_FIELDS.status) === "confirmed" &&
+      after !== undefined
+    ) {
+      const afterChildren = new Set(after.children);
+      for (const childId of before.children) {
+        if (afterChildren.has(childId)) continue;
+        const childBefore = call.nodeOf(childId);
+        if (childBefore !== undefined && hasTag(childBefore, KITTY_TAGS.share)) {
+          expensesNeedingShareSumCheck.add(before.id);
+          expensesNeedingEdit.add(before.id);
+          const childAfter = afterOf(childId);
+          // Deletions of shares (e.g. during an audited split edit) have childAfter === undefined;
+          // if the share still exists, it is being reparented off its expense.
+          if (childAfter !== undefined) {
+            return refuse("Moving a share would detach it from its expense.");
           }
         }
       }
@@ -129,7 +159,7 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
 
     // 1. Immutability of existing #kitty-edit records
     if (before !== undefined && hasTag(before, KITTY_TAGS.edit)) {
-      return `kitty-edit record ${before.id} is immutable and cannot be modified or deleted`;
+      return refuse(`Edit record ${before.id} is immutable and cannot be modified or deleted.`);
     }
 
     // Collect newly created #kitty-edit records
@@ -141,19 +171,19 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
       const changes = strProp(after, KITTY_FIELDS.editChanges);
 
       if (parentExpenseId === undefined) {
-        return `kitty-edit ${after.id} must reference its parent expense (${KITTY_FIELDS.expense})`;
+        return refuse(`Edit record ${after.id} must reference its parent expense (${KITTY_FIELDS.expense}).`);
       }
       if (kind === undefined || !VALID_EDIT_KINDS.has(kind)) {
-        return `kitty-edit ${after.id} has invalid edit kind "${kind ?? ""}"`;
+        return refuse(`Edit record ${after.id} has invalid edit kind "${kind ?? ""}".`);
       }
       if (via === undefined || !VALID_EDIT_VIAS.has(via)) {
-        return `kitty-edit ${after.id} has invalid edit via "${via ?? ""}"`;
+        return refuse(`Edit record ${after.id} has invalid edit via "${via ?? ""}".`);
       }
       if (when === undefined || when.trim().length === 0) {
-        return `kitty-edit ${after.id} must record a timestamp (${KITTY_FIELDS.editWhen})`;
+        return refuse(`Edit record ${after.id} must record a timestamp (${KITTY_FIELDS.editWhen}).`);
       }
       if (changes === undefined || changes.trim().length === 0) {
-        return `kitty-edit ${after.id} must record per-field changes (${KITTY_FIELDS.editChanges})`;
+        return refuse(`Edit record ${after.id} must record per-field changes (${KITTY_FIELDS.editChanges}).`);
       }
       const list = newEditsByExpense.get(parentExpenseId) ?? [];
       list.push(after);
@@ -165,7 +195,7 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
     if (after !== undefined && hasTag(after, KITTY_TAGS.item)) {
       const itemAmt = numProp(after, KITTY_FIELDS.itemAmount);
       if (itemAmt !== undefined && (!Number.isInteger(itemAmt) || itemAmt < 0)) {
-        return `kitty-item ${after.id} amount must be a non-negative integer in minor units`;
+        return refuse(`Receipt item ${after.id} amount must be a non-negative integer in minor units.`);
       }
     }
 
@@ -177,12 +207,12 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
       const wasConfirmed = strProp(before, KITTY_FIELDS.status) === "confirmed";
       if (after === undefined) {
         if (wasConfirmed) {
-          return `Confirmed expense ${before.id} cannot be deleted; void it with a #kitty-edit record instead`;
+          return refuse(`Confirmed expense ${before.id} cannot be deleted; void it instead.`);
         }
         continue;
       }
       if (wasConfirmed && !isExpense) {
-        return `Confirmed expense ${before.id} cannot have its #kitty-expense tag removed`;
+        return refuse(`Confirmed expense ${before.id} cannot have its #kitty-expense tag removed.`);
       }
       if (wasConfirmed && propsDiffer(before, after, GUARDED_EXPENSE_FIELDS, true)) {
         expensesNeedingEdit.add(after.id);
@@ -193,15 +223,15 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
     if (isExpense && after !== undefined) {
       const amount = numProp(after, KITTY_FIELDS.amount);
       if (amount === undefined || !Number.isInteger(amount) || amount <= 0) {
-        return `Expense ${after.id} amount must be a positive integer in minor units`;
+        return refuse(`Expense ${after.id} amount must be a positive integer in minor units.`);
       }
       const origAmount = numProp(after, KITTY_FIELDS.origAmount);
       if (origAmount !== undefined && (!Number.isInteger(origAmount) || origAmount <= 0)) {
-        return `Expense ${after.id} original amount must be a positive integer in minor units`;
+        return refuse(`Expense ${after.id} original amount must be a positive integer in minor units.`);
       }
       const fxRate = numProp(after, KITTY_FIELDS.fxRate);
       if (fxRate !== undefined && (!Number.isFinite(fxRate) || fxRate <= 0)) {
-        return `Expense ${after.id} FX rate must be a positive number`;
+        return refuse(`Expense ${after.id} FX rate must be a positive number.`);
       }
       const status = strProp(after, KITTY_FIELDS.status);
       if (status === "confirmed") {
@@ -216,23 +246,23 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
     if (isShare && after !== undefined) {
       const shareAmt = numProp(after, KITTY_FIELDS.shareAmount);
       if (shareAmt === undefined || !Number.isInteger(shareAmt) || shareAmt < 0) {
-        return `Share ${after.id} amount must be a non-negative integer in minor units`;
+        return refuse(`Share ${after.id} amount must be a non-negative integer in minor units.`);
       }
       const weight = numProp(after, KITTY_FIELDS.weight);
       if (weight !== undefined && (!Number.isFinite(weight) || weight <= 0)) {
-        return `Share ${after.id} weight must be positive`;
+        return refuse(`Share ${after.id} weight must be positive.`);
       }
       const exact = numProp(after, KITTY_FIELDS.exactAmount);
       if (exact !== undefined && (!Number.isInteger(exact) || exact < 0)) {
-        return `Share ${after.id} exact amount must be a non-negative integer`;
+        return refuse(`Share ${after.id} exact amount must be a non-negative integer.`);
       }
       const member = refProp(after, KITTY_FIELDS.member);
       if (member === undefined) {
-        return `Share ${after.id} must reference a #kitty-member`;
+        return refuse(`Share ${after.id} must reference a #kitty-member.`);
       }
       const parentId = refProp(after, KITTY_FIELDS.expense);
       if (parentId === undefined) {
-        return `Share ${after.id} must reference its parent expense (${KITTY_FIELDS.expense})`;
+        return refuse(`Share ${after.id} must reference its parent expense (${KITTY_FIELDS.expense}).`);
       }
       expensesNeedingShareSumCheck.add(parentId);
       const beforeParent = call.nodeOf(parentId);
@@ -241,8 +271,8 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
         hasTag(beforeParent, KITTY_TAGS.expense) &&
         strProp(beforeParent, KITTY_FIELDS.status) === "confirmed"
       ) {
-        // Creating, removing, or modifying a share of an already-confirmed expense requires a #kitty-edit
-        if (before === undefined || propsDiffer(before, after, GUARDED_SHARE_FIELDS, false)) {
+        // Creating, removing, or modifying a share (including its text) of an already-confirmed expense requires a #kitty-edit
+        if (before === undefined || propsDiffer(before, after, GUARDED_SHARE_FIELDS, true)) {
           expensesNeedingEdit.add(parentId);
         }
       }
@@ -267,12 +297,12 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
   for (const expenseId of expensesNeedingEdit) {
     const afterExp = afterOf(expenseId);
     if (afterExp === undefined) {
-      return `Confirmed expense ${expenseId} cannot be deleted`;
+      return refuse(`Confirmed expense ${expenseId} cannot be deleted; void it instead.`);
     }
     const edits = newEditsByExpense.get(expenseId) ?? [];
     const attached = edits.some((editNode) => afterExp.children.includes(editNode.id));
     if (!attached) {
-      return `Confirmed expense ${expenseId} cannot be changed without a #kitty-edit record in the same transaction`;
+      return refuse(`Confirmed expense ${expenseId} cannot be changed without a #kitty-edit record in the same transaction.`);
     }
   }
 
@@ -284,7 +314,7 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
 
     const expenseAmount = numProp(afterExp, KITTY_FIELDS.amount);
     if (expenseAmount === undefined || !Number.isInteger(expenseAmount) || expenseAmount <= 0) {
-      return `Confirmed expense ${expenseId} must have a positive integer amount`;
+      return refuse(`Confirmed expense ${expenseId} must have a positive integer amount.`);
     }
 
     const shareNodes: NodeLike[] = [];
@@ -296,25 +326,25 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
     }
 
     if (shareNodes.length === 0) {
-      return `Confirmed expense ${expenseId} must have at least one #kitty-share child`;
+      return refuse(`Confirmed expense ${expenseId} must have at least one #kitty-share child.`);
     }
 
     let shareSum = 0;
     for (const share of shareNodes) {
       const amt = numProp(share, KITTY_FIELDS.shareAmount);
       if (amt === undefined || !Number.isInteger(amt) || amt < 0) {
-        return `Share ${share.id} on expense ${expenseId} has invalid amount`;
+        return refuse(`Share ${share.id} on expense ${expenseId} has an invalid amount.`);
       }
       shareSum += amt;
     }
 
     if (shareSum !== expenseAmount) {
-      return `Shares on expense ${expenseId} sum to ${shareSum}, expected ${expenseAmount}`;
+      return refuse(`Shares on expense ${expenseId} sum to ${shareSum}, expected ${expenseAmount}.`);
     }
 
     const kind = strProp(afterExp, KITTY_FIELDS.kind);
     if (kind === "transfer" && shareNodes.length !== 1) {
-      return `Settle-up transfer ${expenseId} must have exactly one share (got ${shareNodes.length})`;
+      return refuse(`Settle-up transfer ${expenseId} must have exactly one share (got ${shareNodes.length}).`);
     }
   }
 

@@ -3,6 +3,7 @@ import {
   buildAddExpenseBatch,
   buildEditExpenseBatch,
   formatShareText,
+  normalizeEditPatch,
 } from "../../extensions/kitty/kitty/ledger.ts";
 import {
   computeBalances,
@@ -11,6 +12,8 @@ import {
   computeWeightedShares,
   convertMinorUnits,
   formatMinor,
+  parseMinorUnitText,
+  parseMoneyInput,
   toMinorUnits,
 } from "../../extensions/kitty/kitty/money.ts";
 
@@ -294,5 +297,178 @@ describe("Kitty money & split math", () => {
       .filter((c) => c.action === "node.update" && (c.input["id"] === "s.1" || c.input["id"] === "s.2"))
       .map((c) => c.input["text"]);
     expect(editShareTexts).toEqual(["Ana · €120.00", "Ben · €120.00"]);
+  });
+
+  test("parseMoneyInput handles comma/dot locales and rejects excess decimals or negatives", () => {
+    expect(parseMoneyInput("12.34", "EUR")).toEqual({ ok: true, minor: 1234 });
+    expect(parseMoneyInput("12,34", "EUR")).toEqual({ ok: true, minor: 1234 });
+    expect(parseMoneyInput("1,234.56", "USD")).toEqual({ ok: true, minor: 123456 });
+    expect(parseMoneyInput("1.234,56", "EUR")).toEqual({ ok: true, minor: 123456 });
+    expect(parseMoneyInput("€360", "EUR")).toEqual({ ok: true, minor: 36000 });
+    expect(parseMoneyInput("1200", "JPY")).toEqual({ ok: true, minor: 1200 });
+    expect(parseMoneyInput("1.234", "KWD")).toEqual({ ok: true, minor: 1234 });
+
+    // Reject excess fractional digits instead of silently rounding
+    expect(parseMoneyInput("12.345", "EUR").ok).toBe(false);
+    expect(parseMoneyInput("12.5", "JPY").ok).toBe(false);
+    // Reject negative and zero (unless allowZero)
+    expect(parseMoneyInput("-10", "EUR").ok).toBe(false);
+    expect(parseMoneyInput("0", "EUR").ok).toBe(false);
+    expect(parseMoneyInput("0", "EUR", { allowZero: true })).toEqual({ ok: true, minor: 0 });
+  });
+
+  test("parseMinorUnitText stays currency/scale-neutral in integer minor units", () => {
+    expect(parseMinorUnitText("36000")).toEqual({ ok: true, minor: 36000 });
+    expect(parseMinorUnitText("0")).toEqual({ ok: true, minor: 0 });
+    expect(parseMinorUnitText("360.00").ok).toBe(false);
+    expect(parseMinorUnitText("-100").ok).toBe(false);
+  });
+
+  test("settle-up avoids Int32 overflow above 2^31 minor units and rejects non-zero-sum balances", () => {
+    // 3,000,000,000 minor units (€30,000,000.00) exceeds Int32 max (2,147,483,647)
+    const bigPlan = computeSettleUpPlan([
+      { memberId: "a", net: 3_000_000_000 },
+      { memberId: "b", net: -3_000_000_000 },
+      { memberId: "c", net: 2_500_000_000 },
+      { memberId: "d", net: -2_500_000_000 },
+    ]);
+    expect(bigPlan).toHaveLength(2);
+    expect(bigPlan.reduce((s, t) => s + t.amount, 0)).toBe(5_500_000_000);
+
+    expect(() =>
+      computeSettleUpPlan([
+        { memberId: "a", net: 1000 },
+        { memberId: "b", net: -900 },
+      ]),
+    ).toThrow(RangeError);
+  });
+
+  test("normalizeEditPatch validates group membership and keeps FX provenance consistent", () => {
+    const members = [
+      { id: "m.ana", name: "Ana", personId: null, payHandle: null },
+      { id: "m.ben", name: "Ben", personId: null, payHandle: null },
+    ];
+    const eurExpense = {
+      id: "e.eur",
+      groupId: "g.1",
+      description: "Dinner",
+      date: "2026-05-16",
+      amount: 4000,
+      origAmount: 4000,
+      origCurrency: "EUR",
+      fxRate: 1,
+      fxDate: "2026-05-16",
+      fxSource: "same-currency" as const,
+      payerId: "m.ana",
+      category: "Food" as const,
+      via: "chat" as const,
+      kind: "expense" as const,
+      status: "confirmed" as const,
+      voided: false,
+      receipt: null,
+      createdById: "m.ana",
+      shares: [
+        { id: "s.1", memberId: "m.ana", weight: 1, exactAmount: null, amount: 2000 },
+        { id: "s.2", memberId: "m.ben", weight: 1, exactAmount: null, amount: 2000 },
+      ],
+      items: [],
+      edits: [],
+    };
+    const usdExpense = {
+      ...eurExpense,
+      id: "e.usd",
+      amount: 9200,
+      origAmount: 10000,
+      origCurrency: "USD",
+      fxRate: 0.92,
+      fxDate: "2026-05-15",
+      fxSource: "frankfurter" as const,
+    };
+
+    // SF-5: reject non-member payer or share member
+    const badPayer = normalizeEditPatch({
+      expense: eurExpense,
+      rawPatch: { payerId: "m.stranger" },
+      members,
+      baseCurrency: "EUR",
+      groupId: "g.1",
+    });
+    expect(badPayer.ok).toBe(false);
+
+    const badShare = normalizeEditPatch({
+      expense: eurExpense,
+      rawPatch: { shares: [{ memberId: "m.ana" }, { memberId: "m.stranger" }] },
+      members,
+      baseCurrency: "EUR",
+      groupId: "g.1",
+    });
+    expect(badShare.ok).toBe(false);
+
+    // SF-6: editing same-currency amount syncs origAmount
+    const sameCurAmt = normalizeEditPatch({
+      expense: eurExpense,
+      rawPatch: { amount: 5200 },
+      members,
+      baseCurrency: "EUR",
+      groupId: "g.1",
+    });
+    expect(sameCurAmt).toEqual({ ok: true, patch: { amount: 5200, origAmount: 5200 } });
+
+    // SF-6: switching foreign expense back to base currency resets FX provenance
+    const backToBase = normalizeEditPatch({
+      expense: usdExpense,
+      rawPatch: { origCurrency: "EUR" },
+      members,
+      baseCurrency: "EUR",
+      groupId: "g.1",
+    });
+    expect(backToBase.ok).toBe(true);
+    if (backToBase.ok) {
+      expect(backToBase.patch.origCurrency).toBe("EUR");
+      expect(backToBase.patch.fxRate).toBe(1);
+      expect(backToBase.patch.fxSource).toBe("same-currency");
+      expect(backToBase.patch.origAmount).toBe(9200);
+      expect(backToBase.patch.amount).toBe(9200);
+    }
+
+    // SF-6: switching to foreign currency without fxRate is rejected
+    const missingFx = normalizeEditPatch({
+      expense: eurExpense,
+      rawPatch: { origCurrency: "USD" },
+      members,
+      baseCurrency: "EUR",
+      groupId: "g.1",
+    });
+    expect(missingFx.ok).toBe(false);
+
+    // SF-6: editing fxRate on foreign expense recomputes base amount & marks manual
+    const updatedFx = normalizeEditPatch({
+      expense: usdExpense,
+      rawPatch: { fxRate: 0.95 },
+      members,
+      baseCurrency: "EUR",
+      groupId: "g.1",
+    });
+    expect(updatedFx.ok).toBe(true);
+    if (updatedFx.ok) {
+      expect(updatedFx.patch.amount).toBe(9500);
+      expect(updatedFx.patch.fxRate).toBe(0.95);
+      expect(updatedFx.patch.fxSource).toBe("manual");
+    }
+
+    // SF-6: editing base amount on foreign expense updates effective fxRate & marks manual
+    const updatedBaseAmt = normalizeEditPatch({
+      expense: usdExpense,
+      rawPatch: { amount: 9400 },
+      members,
+      baseCurrency: "EUR",
+      groupId: "g.1",
+    });
+    expect(updatedBaseAmt.ok).toBe(true);
+    if (updatedBaseAmt.ok) {
+      expect(updatedBaseAmt.patch.amount).toBe(9400);
+      expect(updatedBaseAmt.patch.fxRate).toBe(0.94);
+      expect(updatedBaseAmt.patch.fxSource).toBe("manual");
+    }
   });
 });

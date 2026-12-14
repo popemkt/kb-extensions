@@ -1,5 +1,5 @@
 import type { NodeId, PropValue } from "kb-ext-sdk";
-import { computeWeightedShares, formatMinor } from "./money.ts";
+import { computeWeightedShares, convertMinorUnits, formatMinor, fromMinorUnits } from "./money.ts";
 import {
   KITTY_FIELDS,
   KITTY_TAGS,
@@ -240,6 +240,7 @@ export function rememberedFxRates(
   const out: Record<string, { readonly rate: number; readonly date: string }> = {};
   const sorted = [...expenses].sort((a, b) => b.date.localeCompare(a.date));
   for (const e of sorted) {
+    if (e.voided || e.status !== "confirmed") continue;
     const orig = e.origCurrency.toUpperCase();
     if (orig === base) continue;
     const key = `${orig}->${base}`;
@@ -661,4 +662,210 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
   });
 
   return { editId, changes, summary, calls };
+}
+
+export interface RawEditPatch {
+  readonly description?: string;
+  readonly date?: string;
+  readonly amount?: number;
+  readonly origAmount?: number;
+  readonly origCurrency?: string;
+  readonly fxRate?: number;
+  readonly fxDate?: string;
+  readonly fxSource?: FxRateSource;
+  readonly payerId?: string;
+  readonly category?: string;
+  readonly shares?: readonly { readonly memberId: string; readonly weight?: number }[];
+}
+
+export type NormalizeEditPatchResult =
+  | { readonly ok: true; readonly patch: EditExpenseBatchArgs["patch"] }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Validate and normalize an expense edit patch against its parent group and FX invariants:
+ * - Rejects payer or share members that do not belong to the group.
+ * - Rejects non-integer or non-positive amounts / invalid weights / invalid FX rates.
+ * - Keeps amount, origAmount, origCurrency, fxRate, fxDate, and fxSource mutually consistent.
+ */
+export function normalizeEditPatch(args: {
+  readonly expense: KittyExpense;
+  readonly rawPatch: RawEditPatch;
+  readonly members: readonly KittyMember[];
+  readonly baseCurrency: string;
+  readonly groupId: NodeId;
+}): NormalizeEditPatchResult {
+  const { expense, rawPatch, members, baseCurrency, groupId } = args;
+  const memberIds = new Set(members.map((m) => m.id));
+
+  if (rawPatch.payerId !== undefined && !memberIds.has(rawPatch.payerId)) {
+    return { ok: false, error: `Payer ${rawPatch.payerId} is not a member of group ${groupId}` };
+  }
+
+  let normalizedShares: readonly { readonly memberId: NodeId; readonly weight: number }[] | undefined;
+  if (rawPatch.shares !== undefined) {
+    if (rawPatch.shares.length === 0) {
+      return { ok: false, error: "At least one share is required" };
+    }
+    const built: { memberId: NodeId; weight: number }[] = [];
+    for (const s of rawPatch.shares) {
+      if (!memberIds.has(s.memberId)) {
+        return { ok: false, error: `Share member ${s.memberId} is not in group ${groupId}` };
+      }
+      const weight = s.weight ?? 1;
+      if (!Number.isFinite(weight) || weight <= 0) {
+        return { ok: false, error: "Share weight must be a positive number" };
+      }
+      built.push({ memberId: s.memberId, weight });
+    }
+    normalizedShares = built;
+  }
+
+  if (rawPatch.amount !== undefined && (!Number.isInteger(rawPatch.amount) || rawPatch.amount <= 0)) {
+    return { ok: false, error: "amount must be a positive integer in minor units" };
+  }
+  if (
+    rawPatch.origAmount !== undefined &&
+    (!Number.isInteger(rawPatch.origAmount) || rawPatch.origAmount <= 0)
+  ) {
+    return { ok: false, error: "origAmount must be a positive integer in minor units" };
+  }
+  if (rawPatch.fxRate !== undefined && (!Number.isFinite(rawPatch.fxRate) || rawPatch.fxRate <= 0)) {
+    return { ok: false, error: "fxRate must be a positive number" };
+  }
+
+  const patch: {
+    description?: string;
+    date?: string;
+    amount?: number;
+    origAmount?: number;
+    origCurrency?: string;
+    fxRate?: number;
+    fxDate?: string;
+    fxSource?: FxRateSource;
+    payerId?: NodeId;
+    category?: ExpenseCategory;
+    shares?: readonly { readonly memberId: NodeId; readonly weight: number }[];
+  } = {};
+
+  if (rawPatch.description !== undefined) patch.description = rawPatch.description.trim();
+  if (rawPatch.date !== undefined) patch.date = rawPatch.date;
+  if (rawPatch.payerId !== undefined) patch.payerId = rawPatch.payerId;
+  if (rawPatch.category !== undefined) patch.category = rawPatch.category as ExpenseCategory;
+  if (normalizedShares !== undefined) patch.shares = normalizedShares;
+
+  const base = baseCurrency.toUpperCase();
+  const curOrigCurrency = expense.origCurrency.toUpperCase();
+  const nextOrigCurrency = (rawPatch.origCurrency ?? curOrigCurrency).toUpperCase();
+  const currencyChanged = rawPatch.origCurrency !== undefined && nextOrigCurrency !== curOrigCurrency;
+  const nextDate = (rawPatch.date ?? expense.date).slice(0, 10);
+
+  if (nextOrigCurrency === base) {
+    if (rawPatch.fxRate !== undefined && rawPatch.fxRate !== 1) {
+      return { ok: false, error: `fxRate must be 1 for same-currency (${base}) expenses` };
+    }
+    if (
+      rawPatch.amount !== undefined &&
+      rawPatch.origAmount !== undefined &&
+      rawPatch.amount !== rawPatch.origAmount
+    ) {
+      return {
+        ok: false,
+        error: `amount (${rawPatch.amount}) and origAmount (${rawPatch.origAmount}) must match for same-currency (${base}) expenses`,
+      };
+    }
+
+    const syncedAmount =
+      rawPatch.amount ?? rawPatch.origAmount ?? (currencyChanged ? expense.amount : undefined);
+    if (syncedAmount !== undefined) {
+      patch.amount = syncedAmount;
+      patch.origAmount = syncedAmount;
+    }
+
+    const needsSameCurrencyFxReset =
+      currencyChanged ||
+      rawPatch.fxRate !== undefined ||
+      rawPatch.fxSource !== undefined ||
+      expense.fxRate !== 1 ||
+      expense.fxSource !== "same-currency";
+
+    if (needsSameCurrencyFxReset) {
+      patch.origCurrency = base;
+      patch.fxRate = 1;
+      patch.fxDate = rawPatch.fxDate ?? nextDate;
+      patch.fxSource = "same-currency";
+    } else if (rawPatch.fxDate !== undefined) {
+      patch.fxDate = rawPatch.fxDate;
+    }
+  } else {
+    // Foreign-currency expense
+    if (currencyChanged && rawPatch.fxRate === undefined) {
+      return {
+        ok: false,
+        error: `Changing origCurrency to ${nextOrigCurrency} requires an explicit fxRate`,
+      };
+    }
+
+    const hasAmt = rawPatch.amount !== undefined;
+    const hasOrig = rawPatch.origAmount !== undefined;
+    const hasFx = rawPatch.fxRate !== undefined;
+
+    if (hasAmt && !hasOrig && !hasFx && !currencyChanged) {
+      // Base amount changed on a foreign-currency expense: keep origAmount and update effective fxRate
+      const origMajor = fromMinorUnits(expense.origAmount, nextOrigCurrency);
+      const baseMajor = fromMinorUnits(rawPatch.amount!, base);
+      const derivedRate =
+        origMajor > 0 ? Math.round((baseMajor / origMajor) * 1_000_000) / 1_000_000 : expense.fxRate;
+      patch.amount = rawPatch.amount;
+      patch.fxRate = derivedRate > 0 ? derivedRate : expense.fxRate;
+      patch.fxDate = rawPatch.fxDate ?? nextDate;
+      patch.fxSource = rawPatch.fxSource ?? "manual";
+    } else if ((hasOrig || hasFx || currencyChanged) && !hasAmt) {
+      const nextOrig = rawPatch.origAmount ?? expense.origAmount;
+      const nextRate = rawPatch.fxRate ?? expense.fxRate;
+      const computedAmount = convertMinorUnits(nextOrig, nextOrigCurrency, base, nextRate);
+      if (!Number.isInteger(computedAmount) || computedAmount <= 0) {
+        return { ok: false, error: "Converted base amount must be a positive integer in minor units" };
+      }
+      patch.amount = computedAmount;
+      if (hasOrig) patch.origAmount = nextOrig;
+      if (currencyChanged) patch.origCurrency = nextOrigCurrency;
+      if (hasFx) patch.fxRate = nextRate;
+      if (hasFx || currencyChanged) {
+        patch.fxDate = rawPatch.fxDate ?? nextDate;
+        patch.fxSource = rawPatch.fxSource ?? "manual";
+      } else {
+        if (rawPatch.fxDate !== undefined) patch.fxDate = rawPatch.fxDate;
+        if (rawPatch.fxSource !== undefined) patch.fxSource = rawPatch.fxSource;
+      }
+    } else if (hasAmt && (hasOrig || hasFx || currencyChanged)) {
+      const nextOrig = rawPatch.origAmount ?? expense.origAmount;
+      if (hasFx) {
+        const expected = convertMinorUnits(nextOrig, nextOrigCurrency, base, rawPatch.fxRate!);
+        if (Math.abs(rawPatch.amount! - expected) > 1) {
+          return {
+            ok: false,
+            error: `amount (${rawPatch.amount}) does not match origAmount * fxRate (${expected})`,
+          };
+        }
+        patch.fxRate = rawPatch.fxRate;
+      } else {
+        const origMajor = fromMinorUnits(nextOrig, nextOrigCurrency);
+        const baseMajor = fromMinorUnits(rawPatch.amount!, base);
+        const derivedRate =
+          origMajor > 0 ? Math.round((baseMajor / origMajor) * 1_000_000) / 1_000_000 : expense.fxRate;
+        patch.fxRate = derivedRate > 0 ? derivedRate : expense.fxRate;
+      }
+      patch.amount = rawPatch.amount;
+      if (hasOrig) patch.origAmount = nextOrig;
+      if (currencyChanged) patch.origCurrency = nextOrigCurrency;
+      patch.fxDate = rawPatch.fxDate ?? nextDate;
+      patch.fxSource = rawPatch.fxSource ?? "manual";
+    } else {
+      if (rawPatch.fxDate !== undefined) patch.fxDate = rawPatch.fxDate;
+      if (rawPatch.fxSource !== undefined) patch.fxSource = rawPatch.fxSource;
+    }
+  }
+
+  return { ok: true, patch };
 }

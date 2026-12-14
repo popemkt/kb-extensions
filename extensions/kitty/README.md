@@ -1,0 +1,51 @@
+# Kitty
+
+Shared group expenses stored as plain kb nodes and settled in the fewest transfers. Say what happened in a sentence or drop a receipt photo; Kitty drafts the expense, and a person confirms it. **Kitty never writes to the ledger without a person's confirm.**
+
+Author: `popemkt` · License: `MIT`
+
+## What it adds
+
+- **Six seeded tags** (and their fields & views):
+  - `#kitty-group` — group name, dates, base currency, members (`#kitty-member` refs); opens directly in the Kitty Group page (`tagDefaultViews`).
+  - `#kitty-member` — member name, optional kb person id (mapped from `currentPerson()`), optional payment handle.
+  - `#kitty-expense` — description, date, integer minor-unit amount in base currency, original amount & currency, FX rate / date / source, payer, category, capture source (`chat`, `scan`, `voice`, `settle-up`), kind (`expense` or `transfer`), status (`draft` or `confirmed`), voided flag, receipt asset path, created by; renders as a compact expense row in outlines (`tagRowViews`).
+  - `#kitty-share` — child of `#kitty-expense` holding member ref, weight or exact amount, and computed integer minor-unit share.
+  - `#kitty-item` — child of `#kitty-expense` for receipt lines (seeded data model in MVP; per-item split is Next).
+  - `#kitty-edit` — immutable audit child of `#kitty-expense` recording who, when, via (`agent`, `person`, `settle-up`), per-field `old → new` diff, prompt, and kind (`edit`, `revert`, `void`, `restore`).
+- **Settings on `sys.extension.kitty`**: default currency, AI toggle (`Use AI for drafts and ledger questions`), and optional Frankfurter ECB FX prefill toggle (`Prefill FX rates from Frankfurter (ECB)`).
+- **Server actions**:
+  - Open to agents (`mode: read`): `ext.kitty.draft` (also open to paired `capture-device` callers), `ext.kitty.ask`, `ext.kitty.whoami`.
+  - Approval required (`mode: write, approval: required`): `ext.kitty.add`, `ext.kitty.edit`, `ext.kitty.revert`, `ext.kitty.void`, `ext.kitty.restore`, `ext.kitty.settle`.
+- **Commit guard (`kitty.ledger-integrity`)**: refuses negative or non-integer amounts, shares that do not sum exactly to the expense amount, deletion or tampering of `#kitty-edit` records, and any change to a confirmed expense or its shares (including raw `kb set`) that does not include a new `#kitty-edit` record in the same transaction.
+- **Page UI**:
+  - Desktop (Look B): follows kb's design system tokens (`--background`, `--foreground`, `--primary`, `--radius`, hairlines), with the `#kitty-group` page (balances diverging bar, fewest-transfer settle-up with Mark paid + Undo, sentence search with live preview & removable filter chips, day-grouped sortable ledger, inline expense detail & edit timeline) and the right-edge Kitty dock (`DockPoint`).
+  - Phone (`<= 720px`, tested down to `360px`, Look A): responsive pocket-ledger layout with monospaced figures, debts in brackets, highlighter on proposals, `Chat / Ledger / Balances` tabs, detail as a slide-in sheet, and 44 px touch targets.
+
+## Install and trust
+
+```sh
+kb ext install kitty@kb
+kb ext trust kitty      # review the source and manifest, then confirm
+```
+
+Installing never trusts an extension, and an untrusted extension runs no code and seeds no tags. Any update changes the digest and asks for review again.
+
+## Shared server and identity
+
+In v1, a group shares one kb store hosted behind `tailscale serve` (or another configured kb identity provider, see kb's `docs/identity-providers.md`). Each request carries a verified person via `currentPerson()`. Kitty maps the caller's person id to the group's matching `#kitty-member` and stamps it on newly logged expenses and `#kitty-edit` records.
+
+## AI-off and offline behaviour
+
+- Typed lines parse locally with rules first (amounts, currency signs/codes, payer, `except` / `for` / `with`, ratio splits like `2:1 Ana/Bo`, categories) in well under 100 ms.
+- When `ext.agent.complete` is unavailable (CLI, `kb mcp`, or AI switched off in settings), Kitty checks `actionAvailable("ext.agent.complete")` and shows **AI off** rather than failing. MCP agents can draft structured payloads themselves and call `ext.kitty.draft`.
+- "Ask the ledger" (`ext.kitty.ask`) always computes numbers from kb nodes — never from the model.
+- Multi-currency drafts optionally fetch ECB reference rates for the expense date from Frankfurter (`https://api.frankfurter.dev`, no API key). Offline or on error, Kitty falls back to the last rate used for that currency pair in the group or to manual entry on the draft card, and never blocks Add. Every expense stores its original amount, original currency, rate, rate date, and FX source (`frankfurter`, `group-last`, `manual`, or `same-currency`).
+
+## What it reaches and data-protection limits
+
+- **Network**: `api.frankfurter.dev` (optional ECB reference FX rates; no secrets/keys). AI completions go through kb's own `ext.agent.complete` action, never a direct model client.
+- **Storage**: none outside kb's graph (receipt photos are stored via kb's `asset.upload`).
+- **Secrets**: none.
+- **Page power**: `full` (standard for kb extension page halves today).
+- **Read-control limit**: kb currently has no per-node read control, so anyone who can reach the shared `kb ui` server can read the entire store, including the ledger. Write integrity is enforced by `approval: required` on all mutating Kitty actions and by the `kitty.ledger-integrity` commit guard on every write.

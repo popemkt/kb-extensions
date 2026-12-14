@@ -1,0 +1,202 @@
+import {
+  NoParams,
+  Schema,
+  defineExtension,
+  viewDef,
+  viewKey,
+  type KbNode,
+  type NodeId,
+  type PropValue,
+} from "kb-ext-sdk";
+import {
+  KITTY_EXTENSION_NAME,
+  KITTY_EXTENSION_NODE,
+  KITTY_FIELDS,
+  KITTY_SETTINGS,
+  KITTY_TAGS,
+} from "./model.ts";
+
+export * from "./model.ts";
+
+export const KittyGroupParams = Schema.Struct({
+  id: Schema.optional(Schema.String),
+});
+export type KittyGroupParams = typeof KittyGroupParams.Type;
+
+export const KittyGroupView = viewKey("kitty.group", "Kitty Group", KittyGroupParams, {
+  read: (_props, host) => (host === null ? {} : { id: host }),
+  write: () => ({}),
+});
+
+export const KittyExpenseRowView = viewKey("kitty.expense-row", "Kitty Expense", NoParams);
+
+const ref = (v: NodeId): PropValue => ({ t: "ref", v });
+
+function seedTag(
+  id: NodeId,
+  text: string,
+  color: string,
+  fields: readonly NodeId[],
+  at: string,
+  extra: Record<NodeId, PropValue[]> = {},
+): KbNode {
+  return {
+    id,
+    text,
+    props: {
+      "sys.f.type": [ref("sys.tag")],
+      "sys.f.color": [{ t: "str", v: color }],
+      ...(fields.length > 0 ? { "sys.f.fields": fields.map(ref) } : {}),
+      ...extra,
+    },
+    children: [],
+    createdAt: at,
+    updatedAt: at,
+  };
+}
+
+function seedField(
+  id: NodeId,
+  text: string,
+  fieldType: NodeId,
+  cardinality: "one" | "many",
+  at: string,
+  extra: Record<NodeId, PropValue[]> = {},
+): KbNode {
+  return {
+    id,
+    text,
+    props: {
+      "sys.f.type": [ref("sys.field")],
+      "sys.f.fieldType": [ref(fieldType)],
+      "sys.f.cardinality": [
+        ref(cardinality === "one" ? "sys.cardinality.one" : "sys.cardinality.many"),
+      ],
+      ...extra,
+    },
+    children: [],
+    createdAt: at,
+    updatedAt: at,
+  };
+}
+
+function seedKittyNodes(at: string): readonly KbNode[] {
+  const F = KITTY_FIELDS;
+  const T = KITTY_TAGS;
+  const S = KITTY_SETTINGS;
+  return [
+    // Tags
+    seedTag(T.group, "kitty-group", "#eab308", [F.dates, F.currency, F.members], at),
+    seedTag(T.member, "kitty-member", "#06b6d4", [F.personId, F.payHandle], at),
+    seedTag(
+      T.expense,
+      "kitty-expense",
+      "#8b5cf6",
+      [
+        F.date,
+        F.amount,
+        F.origAmount,
+        F.origCurrency,
+        F.fxRate,
+        F.fxDate,
+        F.fxSource,
+        F.payer,
+        F.category,
+        F.via,
+        F.kind,
+        F.status,
+        F.voided,
+        F.receipt,
+        F.createdBy,
+      ],
+      at,
+    ),
+    seedTag(T.share, "kitty-share", "#22c55e", [F.expense, F.member, F.weight, F.exactAmount, F.shareAmount], at),
+    seedTag(T.item, "kitty-item", "#f97316", [F.itemAmount, F.itemMembers], at),
+    seedTag(
+      T.edit,
+      "kitty-edit",
+      "#ec4899",
+      [F.expense, F.editWho, F.editWhoName, F.editWhen, F.editVia, F.editChanges, F.editPrompt, F.editKind, F.revertsEdit],
+      at,
+    ),
+
+    // Group fields
+    seedField(F.dates, "Dates", "sys.ft.text", "one", at),
+    seedField(F.currency, "Base currency", "sys.ft.text", "one", at),
+    seedField(F.members, "Members", "sys.ft.ref", "many", at, { "sys.f.targetTag": [ref(T.member)] }),
+
+    // Member fields
+    seedField(F.personId, "kb person id", "sys.ft.text", "one", at),
+    seedField(F.payHandle, "Pay handle", "sys.ft.text", "one", at),
+
+    // Expense fields
+    seedField(F.date, "Expense date", "sys.ft.text", "one", at),
+    seedField(F.amount, "Amount (minor units)", "sys.ft.number", "one", at),
+    seedField(F.origAmount, "Original amount (minor units)", "sys.ft.number", "one", at),
+    seedField(F.origCurrency, "Original currency", "sys.ft.text", "one", at),
+    seedField(F.fxRate, "FX rate", "sys.ft.number", "one", at),
+    seedField(F.fxDate, "FX rate date", "sys.ft.text", "one", at),
+    seedField(F.fxSource, "FX rate source", "sys.ft.text", "one", at),
+    seedField(F.payer, "Payer", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.member)] }),
+    seedField(F.category, "Category", "sys.ft.text", "one", at),
+    seedField(F.via, "Captured via", "sys.ft.text", "one", at),
+    seedField(F.kind, "Expense kind", "sys.ft.text", "one", at),
+    seedField(F.status, "Status", "sys.ft.text", "one", at),
+    seedField(F.voided, "Voided", "sys.ft.checkbox", "one", at),
+    seedField(F.receipt, "Receipt asset", "sys.ft.text", "one", at),
+    seedField(F.createdBy, "Created by", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.member)] }),
+
+    // Share fields
+    seedField(F.expense, "Parent expense", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.expense)] }),
+    seedField(F.member, "Share member", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.member)] }),
+    seedField(F.weight, "Share weight", "sys.ft.number", "one", at),
+    seedField(F.exactAmount, "Exact share (minor units)", "sys.ft.number", "one", at),
+    seedField(F.shareAmount, "Share amount (minor units)", "sys.ft.number", "one", at),
+
+    // Receipt item fields
+    seedField(F.itemAmount, "Item amount (minor units)", "sys.ft.number", "one", at),
+    seedField(F.itemMembers, "Item members", "sys.ft.ref", "many", at, { "sys.f.targetTag": [ref(T.member)] }),
+
+    // Edit record fields
+    seedField(F.editWho, "Edited by", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.member)] }),
+    seedField(F.editWhoName, "Edited by name", "sys.ft.text", "one", at),
+    seedField(F.editWhen, "Edited at", "sys.ft.text", "one", at),
+    seedField(F.editVia, "Edited via", "sys.ft.text", "one", at),
+    seedField(F.editChanges, "Changes JSON", "sys.ft.text", "one", at),
+    seedField(F.editPrompt, "Edit prompt", "sys.ft.text", "one", at),
+    seedField(F.editKind, "Edit kind", "sys.ft.text", "one", at),
+    seedField(F.revertsEdit, "Reverts edit", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.edit)] }),
+
+    // Settings on sys.extension.kitty
+    seedField(S.defaultCurrency, "Default currency", "sys.ft.text", "one", at, {
+      "sys.f.configures": [ref(KITTY_EXTENSION_NODE)],
+    }),
+    seedField(S.aiEnabled, "Use AI for drafts and ledger questions", "sys.ft.checkbox", "one", at, {
+      "sys.f.configures": [ref(KITTY_EXTENSION_NODE)],
+    }),
+    seedField(S.fxFetchEnabled, "Prefill FX rates from Frankfurter (ECB)", "sys.ft.checkbox", "one", at, {
+      "sys.f.configures": [ref(KITTY_EXTENSION_NODE)],
+    }),
+    seedField(S.defaultGroup, "Default group", "sys.ft.ref", "one", at, {
+      "sys.f.configures": [ref(KITTY_EXTENSION_NODE)],
+      "sys.f.targetTag": [ref(T.group)],
+    }),
+  ];
+}
+
+export const declaration = defineExtension({
+  name: KITTY_EXTENSION_NAME,
+  label: "Kitty",
+  seed: seedKittyNodes,
+  views: [
+    viewDef(KittyGroupView, {
+      body: () => ["Kitty shared-expenses group: balances, settle-up plan, and searchable ledger."],
+    }),
+    viewDef(KittyExpenseRowView, {
+      body: () => ["Kitty expense row."],
+    }),
+  ],
+  tagDefaultViews: { [KITTY_TAGS.group]: KittyGroupView },
+  tagRowViews: { [KITTY_TAGS.expense]: KittyExpenseRowView },
+});

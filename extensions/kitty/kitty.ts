@@ -818,6 +818,7 @@ const addEffect = Effect.fn("ext.kitty.add")(function* (input: AddInput) {
     amount,
     origAmount,
     origCurrency,
+    baseCurrency: group.currency,
     fxRate,
     fxDate,
     fxSource,
@@ -827,6 +828,7 @@ const addEffect = Effect.fn("ext.kitty.add")(function* (input: AddInput) {
     kind: input.kind ?? "expense",
     createdById: callerMember?.id ?? input.payerId,
     receiptAsset: input.receiptAsset ?? null,
+    members,
     shares: computedShares,
     ...(input.items !== undefined ? { items: input.items } : {}),
   });
@@ -1139,6 +1141,7 @@ const settleEffect = Effect.fn("ext.kitty.settle")(function* (input: {
     amount,
     origAmount: amount,
     origCurrency: group.currency,
+    baseCurrency: group.currency,
     fxRate: 1,
     fxDate: date.slice(0, 10),
     fxSource: "same-currency",
@@ -1148,6 +1151,7 @@ const settleEffect = Effect.fn("ext.kitty.settle")(function* (input: {
     kind: "transfer",
     createdById: callerMember?.id ?? fromMember.id,
     receiptAsset: null,
+    members,
     shares: [{ memberId: toMember.id, weight: 1, amount }],
   });
 

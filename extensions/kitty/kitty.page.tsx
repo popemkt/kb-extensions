@@ -1,8 +1,9 @@
 import { Effect, declarationPlugin, definePlugin } from "kb-ext-sdk";
-import { DockPoint, ViewPoint, provideView } from "kb-ext-sdk/page";
-import { KittyGroupView, declaration } from "./kitty/schema.ts";
+import { DockPoint, ValueKindPoint, ViewPoint, provideValueKind, provideView } from "kb-ext-sdk/page";
+import { KITTY_MONEY_TYPE_ID, KittyGroupView, declaration } from "./kitty/schema.ts";
 import { GroupPage } from "./kitty/ui/GroupPage.tsx";
 import { KittyDock } from "./kitty/ui/KittyDock.tsx";
+import { MONEY_VALUE_SPEC, MoneySurface } from "./kitty/ui/MoneySurface.tsx";
 import { KittyDockIcon } from "./kitty/ui/icons.tsx";
 
 export default definePlugin({
@@ -11,6 +12,14 @@ export default definePlugin({
     Effect.all(
       [
         ctx.plugin(declarationPlugin(declaration)),
+        ctx.contribute(
+          ValueKindPoint,
+          provideValueKind(KITTY_MONEY_TYPE_ID, {
+            icon: "hash",
+            spec: MONEY_VALUE_SPEC,
+            Surface: MoneySurface,
+          }),
+        ),
         ctx.contribute(
           ViewPoint,
           provideView(KittyGroupView, {

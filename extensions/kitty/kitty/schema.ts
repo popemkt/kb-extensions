@@ -1,4 +1,5 @@
 import {
+  FIELD_TYPE_OPTIONS,
   Schema,
   defineExtension,
   viewDef,
@@ -26,6 +27,10 @@ export const KittyGroupView = viewKey("kitty.group", "Kitty Group", KittyGroupPa
   read: (_props, host) => (host === null ? {} : { id: host }),
   write: () => ({}),
 });
+
+/** Custom field type for integer minor-unit money amounts, stored as a number. */
+export const KITTY_MONEY_TYPE_ID = "kitty.money";
+export const KITTY_MONEY_FIELD_TYPE = FIELD_TYPE_OPTIONS.prefix + KITTY_MONEY_TYPE_ID;
 
 const ref = (v: NodeId): PropValue => ({ t: "ref", v });
 const showNever: Record<NodeId, PropValue[]> = { "sys.f.show": [ref("sys.show.never")] };
@@ -131,8 +136,8 @@ function seedKittyNodes(at: string): readonly KbNode[] {
 
     // Expense fields
     seedField(F.date, "Expense date", "sys.ft.text", "one", at),
-    seedField(F.amount, "Amount (minor units)", "sys.ft.number", "one", at),
-    seedField(F.origAmount, "Original amount (minor units)", "sys.ft.number", "one", at, showTucked),
+    seedField(F.amount, "Amount", KITTY_MONEY_FIELD_TYPE, "one", at),
+    seedField(F.origAmount, "Original amount", KITTY_MONEY_FIELD_TYPE, "one", at, showTucked),
     seedField(F.origCurrency, "Original currency", "sys.ft.text", "one", at, showTucked),
     seedField(F.fxRate, "FX rate", "sys.ft.number", "one", at, showTucked),
     seedField(F.fxDate, "FX rate date", "sys.ft.text", "one", at, showNever),
@@ -159,11 +164,11 @@ function seedKittyNodes(at: string): readonly KbNode[] {
       ...showNever,
     }),
     seedField(F.weight, "Share weight", "sys.ft.number", "one", at, showTucked),
-    seedField(F.exactAmount, "Exact share (minor units)", "sys.ft.number", "one", at, showTucked),
-    seedField(F.shareAmount, "Share amount (minor units)", "sys.ft.number", "one", at, showNever),
+    seedField(F.exactAmount, "Exact share", KITTY_MONEY_FIELD_TYPE, "one", at, showTucked),
+    seedField(F.shareAmount, "Share amount", KITTY_MONEY_FIELD_TYPE, "one", at, showNever),
 
     // Receipt item fields
-    seedField(F.itemAmount, "Item amount (minor units)", "sys.ft.number", "one", at, showNever),
+    seedField(F.itemAmount, "Item amount", KITTY_MONEY_FIELD_TYPE, "one", at, showNever),
     seedField(F.itemMembers, "Item members", "sys.ft.ref", "many", at, {
       "sys.f.targetTag": [ref(T.member)],
       ...showNever,
@@ -206,6 +211,18 @@ export const declaration = defineExtension({
   name: KITTY_EXTENSION_NAME,
   label: "Kitty",
   seed: seedKittyNodes,
+  declaredOptions: [
+    {
+      kind: FIELD_TYPE_OPTIONS,
+      options: [
+        {
+          id: KITTY_MONEY_TYPE_ID,
+          label: "money",
+          chooses: [{ kind: FIELD_TYPE_OPTIONS, id: "number" }],
+        },
+      ],
+    },
+  ],
   views: [
     viewDef(KittyGroupView, {
       body: () => ["Kitty shared-expenses group: balances, settle-up plan, and searchable ledger."],

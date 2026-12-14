@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  buildAddExpenseBatch,
+  buildEditExpenseBatch,
+  formatShareText,
+} from "../../extensions/kitty/kitty/ledger.ts";
+import {
   computeBalances,
   computeEqualShares,
   computeSettleUpPlan,
@@ -194,5 +199,100 @@ describe("Kitty money & split math", () => {
         { memberId: "bo", net: 0 },
       ]),
     ).toEqual([]);
+  });
+
+  test("formats human-readable #kitty-share text and keeps it synced across add and edit", () => {
+    expect(
+      formatShareText({ memberName: "Ana", amount: 12000, currency: "EUR", weight: 1, weighted: false }),
+    ).toBe("Ana · €120.00");
+    expect(
+      formatShareText({ memberName: "Ana", amount: 18000, currency: "EUR", weight: 2, weighted: true }),
+    ).toBe("Ana · 2 shares · €180.00");
+    expect(
+      formatShareText({ memberName: "Ben", amount: 9000, currency: "EUR", weight: 1, weighted: true }),
+    ).toBe("Ben · 1 share · €90.00");
+
+    const members = [
+      { id: "m.ana", name: "Ana", personId: null, payHandle: null },
+      { id: "m.ben", name: "Ben", personId: null, payHandle: null },
+    ];
+
+    const addBatch = buildAddExpenseBatch({
+      groupId: "g.1",
+      expenseId: "e.1",
+      description: "Dinner",
+      date: "2026-05-16",
+      amount: 27000,
+      origAmount: 27000,
+      origCurrency: "EUR",
+      baseCurrency: "EUR",
+      fxRate: 1,
+      fxDate: "2026-05-16",
+      fxSource: "same-currency",
+      payerId: "m.ana",
+      category: "Food",
+      via: "chat",
+      kind: "expense",
+      createdById: "m.ana",
+      receiptAsset: null,
+      members,
+      shares: [
+        { memberId: "m.ana", weight: 2, amount: 18000 },
+        { memberId: "m.ben", weight: 1, amount: 9000 },
+      ],
+    });
+    const addShareTexts = addBatch.calls
+      .filter((c) => c.action === "node.add" && (c.input["tags"] as string[] | undefined)?.includes("kitty.tag.share"))
+      .map((c) => c.input["text"]);
+    expect(addShareTexts).toEqual(["Ana · 2 shares · €180.00", "Ben · 1 share · €90.00"]);
+
+    const editBatch = buildEditExpenseBatch({
+      expense: {
+        id: "e.1",
+        groupId: "g.1",
+        description: "Dinner",
+        date: "2026-05-16",
+        amount: 27000,
+        origAmount: 27000,
+        origCurrency: "EUR",
+        fxRate: 1,
+        fxDate: "2026-05-16",
+        fxSource: "same-currency",
+        payerId: "m.ana",
+        category: "Food",
+        via: "chat",
+        kind: "expense",
+        status: "confirmed",
+        voided: false,
+        receipt: null,
+        createdById: "m.ana",
+        shares: [
+          { id: "s.1", memberId: "m.ana", weight: 2, exactAmount: null, amount: 18000 },
+          { id: "s.2", memberId: "m.ben", weight: 1, exactAmount: null, amount: 9000 },
+        ],
+        items: [],
+        edits: [],
+      },
+      patch: {
+        amount: 24000,
+        shares: [
+          { memberId: "m.ana", weight: 1 },
+          { memberId: "m.ben", weight: 1 },
+        ],
+      },
+      kind: "edit",
+      via: "person",
+      whoId: "m.ana",
+      whoName: "Ana",
+      when: "2026-05-16T12:00:00Z",
+      prompt: null,
+      members,
+      baseCurrency: "EUR",
+    });
+    expect(editBatch).not.toBeNull();
+    const editShareTexts = editBatch!.calls
+      .filter((c) => c.action === "node.update" && (c.input["id"] === "s.1" || c.input["id"] === "s.2"))
+      .map((c) => c.input["text"]);
+    expect(editShareTexts).toEqual(["Ana · €120.00", "Ben · €120.00"]);
   });
 });

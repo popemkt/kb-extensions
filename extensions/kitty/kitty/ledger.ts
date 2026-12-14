@@ -292,6 +292,31 @@ export interface BatchCallItem {
   readonly input: Record<string, unknown>;
 }
 
+/**
+ * Human-readable text for a `#kitty-share` row in plain kb outlines:
+ * e.g. "Ana · €120.00" for equal splits, or "Ana · 2 shares · €180.00" when weighted.
+ */
+export function formatShareText(args: {
+  readonly memberName: string;
+  readonly amount: number;
+  readonly currency: string;
+  readonly weight?: number;
+  readonly weighted?: boolean;
+}): string {
+  const formattedAmt = formatMinor(args.amount, args.currency);
+  const weight = args.weight ?? 1;
+  const showWeight = args.weighted === true || weight !== 1;
+  if (showWeight) {
+    const unit = weight === 1 ? "share" : "shares";
+    return `${args.memberName} · ${weight} ${unit} · ${formattedAmt}`;
+  }
+  return `${args.memberName} · ${formattedAmt}`;
+}
+
+function isWeightedSplit(shares: readonly { readonly weight?: number }[]): boolean {
+  return shares.some((s) => (s.weight ?? 1) !== 1);
+}
+
 export interface AddExpenseBatchArgs {
   readonly groupId: NodeId;
   readonly expenseId?: NodeId;
@@ -300,6 +325,7 @@ export interface AddExpenseBatchArgs {
   readonly amount: number;
   readonly origAmount: number;
   readonly origCurrency: string;
+  readonly baseCurrency: string;
   readonly fxRate: number;
   readonly fxDate: string;
   readonly fxSource: FxRateSource;
@@ -309,6 +335,7 @@ export interface AddExpenseBatchArgs {
   readonly kind: ExpenseKind;
   readonly createdById: NodeId | null;
   readonly receiptAsset: string | null;
+  readonly members: readonly KittyMember[];
   readonly shares: readonly { readonly memberId: NodeId; readonly weight: number; readonly amount: number }[];
   readonly items?: readonly { readonly text: string; readonly amount: number; readonly memberIds?: readonly NodeId[] }[];
 }
@@ -356,6 +383,8 @@ export function buildAddExpenseBatch(args: AddExpenseBatchArgs): {
     },
   ];
 
+  const memberNameOf = (id: NodeId) => args.members.find((m) => m.id === id)?.name ?? id;
+  const weighted = isWeightedSplit(args.shares);
   const shareIds: NodeId[] = [];
   for (const s of args.shares) {
     const shareId = makeKittyNodeId("shr");
@@ -364,7 +393,13 @@ export function buildAddExpenseBatch(args: AddExpenseBatchArgs): {
       action: "node.add",
       input: {
         id: shareId,
-        text: `${s.memberId}:${s.amount}`,
+        text: formatShareText({
+          memberName: memberNameOf(s.memberId),
+          amount: s.amount,
+          currency: args.baseCurrency,
+          weight: s.weight,
+          weighted,
+        }),
         parent: expenseId,
         tags: [KITTY_TAGS.share],
         props: [
@@ -549,14 +584,23 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
     }
 
     // Update existing or add new shares
+    const memberNameOf = (id: NodeId) => args.members.find((m) => m.id === id)?.name ?? id;
+    const weighted = isWeightedSplit(recomputed);
     for (const nextShare of recomputed) {
+      const shareText = formatShareText({
+        memberName: memberNameOf(nextShare.memberId),
+        amount: nextShare.amount,
+        currency: args.baseCurrency,
+        weight: nextShare.weight,
+        weighted,
+      });
       const existing = existingByMember.get(nextShare.memberId);
       if (existing !== undefined) {
         calls.push({
           action: "node.update",
           input: {
             id: existing.id,
-            text: `${nextShare.memberId}:${nextShare.amount}`,
+            text: shareText,
             unsetProps: [{ field: F.weight }, { field: F.shareAmount }],
             setProps: [
               { field: F.weight, value: { t: "num", v: nextShare.weight } },
@@ -570,7 +614,7 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
           action: "node.add",
           input: {
             id: shareId,
-            text: `${nextShare.memberId}:${nextShare.amount}`,
+            text: shareText,
             parent: e.id,
             tags: [KITTY_TAGS.share],
             props: [

@@ -46,6 +46,15 @@
         "path": "extensions/callout",
         "rev": "add260e1cca529cff0bd7cdb50c99ae9dd585571"
       }
+    },
+    {
+      "name": "kitty",
+      "description": "Shared group expenses with rules-first AI capture, receipt scan, audit trail, and minimal settle-up.",
+      "source": {
+        "github": "popemkt/kb-extensions",
+        "path": "extensions/kitty",
+        "rev": "0e2c66bd0b133621529c5cffaa85f39d260698e1"
+      }
     }
   ]
 }

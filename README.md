@@ -11,6 +11,7 @@ browse it under Settings → Extensions → Add extension, or with
 | [`rating`](extensions/rating) | A field type, stars: drawn as five stars, stored as a number, its form held by a commit guard |
 | [`outline-keys`](extensions/outline-keys) | Keys for the outline: Alt-↑/↓ move a row, and ⌘⇧S stars it |
 | [`callout`](extensions/callout) | Rows tagged #callout drawn as a callout: a tinted box with a mark, around the row's own text |
+| [`kitty`](extensions/kitty) | Shared group expenses with rules-first AI capture, receipt scan, audit trail, and minimal settle-up |
 
 ## Samples
 

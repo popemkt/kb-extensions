@@ -64,7 +64,8 @@ function todayDateIso(): string {
  *   debts in brackets, highlighter on proposals, Chat / Ledger / Balances tabs, and
  *   expense detail as a slide-in sheet with 44px targets.
  */
-export function GroupPage({ params }: ViewProps<KittyGroupParams>) {
+export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
+  const isPage = host.placement === "page";
   const groupId = params.id;
   const { group, members, expenses, callerMemberId, loading, refresh } = useKittyGroupData(groupId);
   const aiAvailable = useKittyAiAvailable();
@@ -377,8 +378,13 @@ export function GroupPage({ params }: ViewProps<KittyGroupParams>) {
       return target ? `to ${nameOf(target)}` : "transfer";
     }
     const equal = e.shares.every((s) => (s.weight ?? 1) === (e.shares[0]?.weight ?? 1));
-    if (equal && e.shares.length === members.length && members.length > 0) return "Everyone";
-    return e.shares.map((s) => nameOf(s.memberId)).join(", ");
+    if (equal) {
+      if (e.shares.length === members.length && members.length > 0) return "Everyone";
+      return e.shares.map((s) => nameOf(s.memberId)).join(", ");
+    }
+    const tot = e.shares.reduce((acc, s) => acc + (s.weight ?? 1), 0) || 1;
+    const pcts = e.shares.map((s) => Math.round(((s.weight ?? 1) / tot) * 100)).join("/");
+    return `${pcts} ${e.shares.map((s) => nameOf(s.memberId)).join(", ")}`;
   };
 
   const renderExpenseDetail = (exp: KittyExpense, isSheet: boolean) => {
@@ -443,7 +449,7 @@ export function GroupPage({ params }: ViewProps<KittyGroupParams>) {
           </span>
         </div>
 
-        <div style={{ flex: 1, overflowY: "auto", padding: isSheet ? "16px" : "0" }}>
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: isSheet ? "16px 16px 80px" : "0 0 80px" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
             {editingField === "desc" ? (
               <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
@@ -1658,15 +1664,30 @@ export function GroupPage({ params }: ViewProps<KittyGroupParams>) {
         : "You’re square";
 
   return (
-    <div className="kitty-root" style={{ minHeight: "100%", position: "relative" }}>
+    <div
+      className="kitty-root"
+      data-placement={host.placement}
+      style={
+        isPage
+          ? {
+              height: "100%",
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "column",
+              overflow: "hidden",
+              position: "relative",
+            }
+          : { minHeight: "100%", position: "relative" }
+      }
+    >
       <style>{KITTY_STYLESHEET}</style>
 
       {/* Desktop Look B */}
-      <div className="kitty-desktop-only">
+      <div className="kitty-desktop-only" data-kitty-scroll="desktop">
         {selectedExpense !== null ? (
           renderExpenseDetail(selectedExpense, false)
         ) : (
-          <div style={{ maxWidth: "820px", margin: "0 auto", padding: "24px 28px 64px" }}>
+          <div style={{ maxWidth: "820px", margin: "0 auto", padding: "24px 28px 96px" }}>
             <header style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
               <h1 style={{ margin: 0, fontSize: "var(--type-title, 20px)", fontWeight: 600 }}>
                 {group.name}
@@ -1795,10 +1816,18 @@ export function GroupPage({ params }: ViewProps<KittyGroupParams>) {
       {/* Phone Look A (<= 720px, works down to 360px) */}
       <div
         className="kitty-phone-only"
-        style={{ flexDirection: "column", minHeight: "100vh", maxWidth: "100%", overflowX: "hidden" }}
+        style={{
+          flex: 1,
+          minHeight: 0,
+          height: isPage ? "100%" : "auto",
+          flexDirection: "column",
+          maxWidth: "100%",
+          overflow: isPage ? "hidden" : "visible",
+        }}
       >
         <header
           style={{
+            flex: "none",
             padding: "14px 16px 0",
             borderBottom: "1px solid var(--foreground)",
             background: "var(--background)",
@@ -1864,7 +1893,7 @@ export function GroupPage({ params }: ViewProps<KittyGroupParams>) {
           </nav>
         </header>
 
-        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
           {phoneTab === "chat" && (
             <KittyChatPanel
               group={group}
@@ -1877,13 +1906,35 @@ export function GroupPage({ params }: ViewProps<KittyGroupParams>) {
             />
           )}
           {phoneTab === "ledger" && (
-            <div style={{ padding: "12px 14px 28px" }}>
+            <div
+              data-kitty-scroll="phone-ledger"
+              style={{
+                flex: 1,
+                minHeight: 0,
+                overflowY: "auto",
+                overflowX: "hidden",
+                WebkitOverflowScrolling: "touch",
+                padding: "12px 14px 96px",
+              }}
+            >
               {renderSearchAndFilters(true)}
               {renderLedgerList(true)}
             </div>
           )}
           {phoneTab === "balances" && (
-            <div style={{ padding: "16px 14px 28px" }}>{renderBalancesAndSettle(true)}</div>
+            <div
+              data-kitty-scroll="phone-balances"
+              style={{
+                flex: 1,
+                minHeight: 0,
+                overflowY: "auto",
+                overflowX: "hidden",
+                WebkitOverflowScrolling: "touch",
+                padding: "16px 14px 96px",
+              }}
+            >
+              {renderBalancesAndSettle(true)}
+            </div>
           )}
         </div>
 

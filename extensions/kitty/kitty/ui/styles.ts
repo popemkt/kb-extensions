@@ -127,8 +127,23 @@ export const KITTY_STYLESHEET = `
 }
 .kitty-icon-btn:hover { background: var(--kitty-hover); color: var(--foreground); }
 
-.kitty-desktop-only { display: block; }
+.kitty-desktop-only {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
 .kitty-phone-only { display: none; }
+
+.kitty-root[data-placement="inline"] {
+  height: auto !important;
+  overflow: visible !important;
+}
+.kitty-root[data-placement="inline"] .kitty-desktop-only {
+  overflow: visible;
+}
 
 .kitty-two-col {
   display: grid;

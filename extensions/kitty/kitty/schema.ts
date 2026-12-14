@@ -1,5 +1,4 @@
 import {
-  NoParams,
   Schema,
   defineExtension,
   viewDef,
@@ -28,9 +27,9 @@ export const KittyGroupView = viewKey("kitty.group", "Kitty Group", KittyGroupPa
   write: () => ({}),
 });
 
-export const KittyExpenseRowView = viewKey("kitty.expense-row", "Kitty Expense", NoParams);
-
 const ref = (v: NodeId): PropValue => ({ t: "ref", v });
+const showNever: Record<NodeId, PropValue[]> = { "sys.f.show": [ref("sys.show.never")] };
+const showTucked: Record<NodeId, PropValue[]> = { "sys.f.show": [ref("sys.show.tucked")] };
 
 function seedTag(
   id: NodeId,
@@ -127,46 +126,64 @@ function seedKittyNodes(at: string): readonly KbNode[] {
     seedField(F.members, "Members", "sys.ft.ref", "many", at, { "sys.f.targetTag": [ref(T.member)] }),
 
     // Member fields
-    seedField(F.personId, "kb person id", "sys.ft.text", "one", at),
+    seedField(F.personId, "kb person id", "sys.ft.text", "one", at, showNever),
     seedField(F.payHandle, "Pay handle", "sys.ft.text", "one", at),
 
     // Expense fields
     seedField(F.date, "Expense date", "sys.ft.text", "one", at),
     seedField(F.amount, "Amount (minor units)", "sys.ft.number", "one", at),
-    seedField(F.origAmount, "Original amount (minor units)", "sys.ft.number", "one", at),
-    seedField(F.origCurrency, "Original currency", "sys.ft.text", "one", at),
-    seedField(F.fxRate, "FX rate", "sys.ft.number", "one", at),
-    seedField(F.fxDate, "FX rate date", "sys.ft.text", "one", at),
-    seedField(F.fxSource, "FX rate source", "sys.ft.text", "one", at),
+    seedField(F.origAmount, "Original amount (minor units)", "sys.ft.number", "one", at, showTucked),
+    seedField(F.origCurrency, "Original currency", "sys.ft.text", "one", at, showTucked),
+    seedField(F.fxRate, "FX rate", "sys.ft.number", "one", at, showTucked),
+    seedField(F.fxDate, "FX rate date", "sys.ft.text", "one", at, showNever),
+    seedField(F.fxSource, "FX rate source", "sys.ft.text", "one", at, showNever),
     seedField(F.payer, "Payer", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.member)] }),
     seedField(F.category, "Category", "sys.ft.text", "one", at),
-    seedField(F.via, "Captured via", "sys.ft.text", "one", at),
-    seedField(F.kind, "Expense kind", "sys.ft.text", "one", at),
-    seedField(F.status, "Status", "sys.ft.text", "one", at),
-    seedField(F.voided, "Voided", "sys.ft.checkbox", "one", at),
-    seedField(F.receipt, "Receipt asset", "sys.ft.text", "one", at),
-    seedField(F.createdBy, "Created by", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.member)] }),
+    seedField(F.via, "Captured via", "sys.ft.text", "one", at, showNever),
+    seedField(F.kind, "Expense kind", "sys.ft.text", "one", at, showNever),
+    seedField(F.status, "Status", "sys.ft.text", "one", at, showNever),
+    seedField(F.voided, "Voided", "sys.ft.checkbox", "one", at, showTucked),
+    seedField(F.receipt, "Receipt asset", "sys.ft.text", "one", at, showTucked),
+    seedField(F.createdBy, "Created by", "sys.ft.ref", "one", at, {
+      "sys.f.targetTag": [ref(T.member)],
+      ...showNever,
+    }),
 
     // Share fields
-    seedField(F.expense, "Parent expense", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.expense)] }),
-    seedField(F.member, "Share member", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.member)] }),
-    seedField(F.weight, "Share weight", "sys.ft.number", "one", at),
-    seedField(F.exactAmount, "Exact share (minor units)", "sys.ft.number", "one", at),
-    seedField(F.shareAmount, "Share amount (minor units)", "sys.ft.number", "one", at),
+    seedField(F.expense, "Parent expense", "sys.ft.ref", "one", at, {
+      "sys.f.targetTag": [ref(T.expense)],
+      ...showNever,
+    }),
+    seedField(F.member, "Share member", "sys.ft.ref", "one", at, {
+      "sys.f.targetTag": [ref(T.member)],
+      ...showNever,
+    }),
+    seedField(F.weight, "Share weight", "sys.ft.number", "one", at, showTucked),
+    seedField(F.exactAmount, "Exact share (minor units)", "sys.ft.number", "one", at, showTucked),
+    seedField(F.shareAmount, "Share amount (minor units)", "sys.ft.number", "one", at, showNever),
 
     // Receipt item fields
-    seedField(F.itemAmount, "Item amount (minor units)", "sys.ft.number", "one", at),
-    seedField(F.itemMembers, "Item members", "sys.ft.ref", "many", at, { "sys.f.targetTag": [ref(T.member)] }),
+    seedField(F.itemAmount, "Item amount (minor units)", "sys.ft.number", "one", at, showNever),
+    seedField(F.itemMembers, "Item members", "sys.ft.ref", "many", at, {
+      "sys.f.targetTag": [ref(T.member)],
+      ...showNever,
+    }),
 
     // Edit record fields
-    seedField(F.editWho, "Edited by", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.member)] }),
-    seedField(F.editWhoName, "Edited by name", "sys.ft.text", "one", at),
-    seedField(F.editWhen, "Edited at", "sys.ft.text", "one", at),
-    seedField(F.editVia, "Edited via", "sys.ft.text", "one", at),
-    seedField(F.editChanges, "Changes JSON", "sys.ft.text", "one", at),
-    seedField(F.editPrompt, "Edit prompt", "sys.ft.text", "one", at),
-    seedField(F.editKind, "Edit kind", "sys.ft.text", "one", at),
-    seedField(F.revertsEdit, "Reverts edit", "sys.ft.ref", "one", at, { "sys.f.targetTag": [ref(T.edit)] }),
+    seedField(F.editWho, "Edited by", "sys.ft.ref", "one", at, {
+      "sys.f.targetTag": [ref(T.member)],
+      ...showNever,
+    }),
+    seedField(F.editWhoName, "Edited by name", "sys.ft.text", "one", at, showNever),
+    seedField(F.editWhen, "Edited at", "sys.ft.text", "one", at, showNever),
+    seedField(F.editVia, "Edited via", "sys.ft.text", "one", at, showNever),
+    seedField(F.editChanges, "Changes JSON", "sys.ft.text", "one", at, showNever),
+    seedField(F.editPrompt, "Edit prompt", "sys.ft.text", "one", at, showNever),
+    seedField(F.editKind, "Edit kind", "sys.ft.text", "one", at, showNever),
+    seedField(F.revertsEdit, "Reverts edit", "sys.ft.ref", "one", at, {
+      "sys.f.targetTag": [ref(T.edit)],
+      ...showNever,
+    }),
 
     // Settings on sys.extension.kitty
     seedField(S.defaultCurrency, "Default currency", "sys.ft.text", "one", at, {
@@ -193,10 +210,6 @@ export const declaration = defineExtension({
     viewDef(KittyGroupView, {
       body: () => ["Kitty shared-expenses group: balances, settle-up plan, and searchable ledger."],
     }),
-    viewDef(KittyExpenseRowView, {
-      body: () => ["Kitty expense row."],
-    }),
   ],
   tagDefaultViews: { [KITTY_TAGS.group]: KittyGroupView },
-  tagRowViews: { [KITTY_TAGS.expense]: KittyExpenseRowView },
 });

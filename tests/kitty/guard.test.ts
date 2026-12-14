@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { CommitCall, KbNode, NodeId, NodeWrite } from "kb-ext-sdk";
 import { kittyCommitRefusal } from "../../extensions/kitty/kitty/guard.ts";
+import { decodeExpense } from "../../extensions/kitty/kitty/ledger.ts";
+import { computeBalances } from "../../extensions/kitty/kitty/money.ts";
 import { KITTY_FIELDS, KITTY_TAGS } from "../../extensions/kitty/kitty/model.ts";
 
 const F = KITTY_FIELDS;
@@ -246,5 +248,127 @@ describe("Kitty commit guard", () => {
         ),
       ),
     ).toBeNull();
+  });
+
+  test("refuses moving/reparenting a confirmed expense out of its #kitty-group (to another node or root)", () => {
+    const s1 = shareNode("s.1", "e.1", "m.ana", 1500);
+    const s2 = shareNode("s.2", "e.1", "m.bo", 1500);
+    const exp = confirmedExpense("e.1", 3000, ["s.1", "s.2"]);
+    const groupBefore = makeNode(
+      "g.lisbon",
+      "Lisbon trip",
+      {
+        "sys.f.type": [{ t: "ref", v: T.group }],
+        [F.currency]: [{ t: "str", v: "EUR" }],
+      },
+      ["e.1"],
+    );
+    const groupAfter = makeNode("g.lisbon", "Lisbon trip", groupBefore.props, []);
+    const bucketBefore = makeNode("n.bucket", "Scratch bucket", {}, []);
+    const bucketAfter = makeNode("n.bucket", "Scratch bucket", {}, ["e.1"]);
+
+    // 1. Reparent under another node
+    const moveToBucket = makeCall(
+      [groupBefore, bucketBefore, exp, s1, s2],
+      [
+        { before: groupBefore, after: groupAfter },
+        { before: bucketBefore, after: bucketAfter },
+        { before: exp, after: exp },
+      ],
+    );
+    expect(kittyCommitRefusal(moveToBucket)).toBe(
+      "Kept by Kitty — change it in Kitty. Moving an expense would take it out of Lisbon trip.",
+    );
+
+    // 2. Detach to root (removed from group children, no new parent)
+    const detachToRoot = makeCall(
+      [groupBefore, exp, s1, s2],
+      [
+        { before: groupBefore, after: groupAfter },
+        { before: exp, after: exp },
+      ],
+    );
+    expect(kittyCommitRefusal(detachToRoot)).toBe(
+      "Kept by Kitty — change it in Kitty. Moving an expense would take it out of Lisbon trip.",
+    );
+  });
+
+  test("allows reordering confirmed expenses within the same #kitty-group", () => {
+    const s1 = shareNode("s.1", "e.1", "m.ana", 1500);
+    const s2 = shareNode("s.2", "e.2", "m.bo", 2000);
+    const exp1 = confirmedExpense("e.1", 1500, ["s.1"]);
+    const exp2 = confirmedExpense("e.2", 2000, ["s.2"]);
+    const groupBefore = makeNode(
+      "g.lisbon",
+      "Lisbon trip",
+      { "sys.f.type": [{ t: "ref", v: T.group }] },
+      ["e.1", "e.2"],
+    );
+    const groupAfter = makeNode("g.lisbon", "Lisbon trip", groupBefore.props, ["e.2", "e.1"]);
+
+    const reorder = makeCall(
+      [groupBefore, exp1, exp2, s1, s2],
+      [{ before: groupBefore, after: groupAfter }],
+    );
+    expect(kittyCommitRefusal(reorder)).toBeNull();
+  });
+
+  test("allows owner notes (non-Kitty nodes) under a confirmed expense and ignores them in balances", () => {
+    const s1 = shareNode("s.1", "e.1", "m.ana", 1500);
+    const s2 = shareNode("s.2", "e.1", "m.bo", 1500);
+    const expBefore = confirmedExpense("e.1", 3000, ["s.1", "s.2"]);
+    const note = makeNode("n.note1", "Ask Ana for receipt copy", {}, []);
+    const expWithNote = confirmedExpense("e.1", 3000, ["s.1", "s.2", "n.note1"]);
+
+    // Adding an owner note as child of confirmed expense is allowed
+    expect(
+      kittyCommitRefusal(
+        makeCall(
+          [expBefore, s1, s2],
+          [
+            { before: expBefore, after: expWithNote },
+            { before: undefined, after: note },
+          ],
+        ),
+      ),
+    ).toBeNull();
+
+    // Editing the owner note is allowed
+    const noteEdited = makeNode("n.note1", "Got receipt copy", {}, []);
+    expect(
+      kittyCommitRefusal(makeCall([expWithNote, s1, s2, note], [{ before: note, after: noteEdited }])),
+    ).toBeNull();
+
+    // Deleting the owner note is allowed
+    expect(
+      kittyCommitRefusal(
+        makeCall(
+          [expWithNote, s1, s2, noteEdited],
+          [
+            { before: expWithNote, after: expBefore },
+            { before: noteEdited, after: undefined },
+          ],
+        ),
+      ),
+    ).toBeNull();
+
+    // Decoding the expense and computing balances ignores the owner note child
+    const byId = new Map<NodeId, KbNode>([
+      [expWithNote.id, expWithNote],
+      [s1.id, s1],
+      [s2.id, s2],
+      [note.id, note],
+    ]);
+    const decoded = decodeExpense(
+      expWithNote,
+      "g.lisbon",
+      (id) => byId.get(id),
+      (id) => (id === "m.ana" ? "Ana" : "Bo"),
+    );
+    expect(decoded).not.toBeNull();
+    expect(decoded!.shares).toHaveLength(2);
+    const balances = computeBalances(["m.ana", "m.bo"], [decoded!]);
+    expect(balances.find((b) => b.memberId === "m.ana")?.net).toBe(1500);
+    expect(balances.find((b) => b.memberId === "m.bo")?.net).toBe(-1500);
   });
 });

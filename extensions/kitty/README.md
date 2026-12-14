@@ -9,7 +9,7 @@ Author: `popemkt` · License: `MIT`
 - **Six seeded tags** (and their fields & views):
   - `#kitty-group` — group name, dates, base currency, members (`#kitty-member` refs); opens directly in the Kitty Group page (`tagDefaultViews`).
   - `#kitty-member` — member name, optional kb person id (mapped from `currentPerson()`), optional payment handle.
-  - `#kitty-expense` — description, date, integer minor-unit amount in base currency, original amount & currency, FX rate / date / source, payer, category, capture source (`chat`, `scan`, `voice`, `settle-up`), kind (`expense` or `transfer`), status (`draft` or `confirmed`), voided flag, receipt asset path, created by; renders as a compact expense row in outlines (`tagRowViews`).
+  - `#kitty-expense` — description, date, integer minor-unit amount in base currency, original amount & currency, FX rate / date / source, payer, category, capture source (`chat`, `scan`, `voice`, `settle-up`), kind (`expense` or `transfer`), status (`draft` or `confirmed`), voided flag, receipt asset path, created by; renders as a standard kb row in outlines with bookkeeping fields hidden via `sys.f.show`.
   - `#kitty-share` — child of `#kitty-expense` holding member ref, weight or exact amount, and computed integer minor-unit share.
   - `#kitty-item` — child of `#kitty-expense` for receipt lines (seeded data model in MVP; per-item split is Next).
   - `#kitty-edit` — immutable audit child of `#kitty-expense` recording who, when, via (`agent`, `person`, `settle-up`), per-field `old → new` diff, prompt, and kind (`edit`, `revert`, `void`, `restore`).

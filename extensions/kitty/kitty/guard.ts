@@ -79,7 +79,8 @@ function propsDiffer(
  * 1. Amounts (expense amount, original amount, share amount, item amount) must be valid
  *    non-negative integer minor units (and expense amounts strictly positive > 0).
  * 2. #kitty-edit records are immutable: existing edit records may not be modified or deleted.
- * 3. Confirmed #kitty-expense nodes cannot be deleted (void them instead).
+ * 3. Confirmed #kitty-expense nodes cannot be deleted (void them instead) or moved/reparented
+ *    out of their #kitty-group (which would drop them from group balances).
  * 4. Any modification to a confirmed #kitty-expense or any of its #kitty-share children
  *    (including raw `kb set`) MUST include a newly created #kitty-edit child in the same transaction.
  * 5. Every confirmed #kitty-expense touched in the commit (or whose shares are touched)
@@ -104,6 +105,28 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
 
   // Pass 1: validate individual written nodes, immutability, negative amounts, and collect expenses
   for (const { before, after } of call.writes) {
+    // 0. Prevent moving/reparenting a confirmed #kitty-expense out of its #kitty-group
+    if (before !== undefined && hasTag(before, KITTY_TAGS.group)) {
+      const afterChildren = new Set(after?.children ?? []);
+      for (const childId of before.children) {
+        if (afterChildren.has(childId)) continue;
+        const childBefore = call.nodeOf(childId);
+        if (
+          childBefore !== undefined &&
+          hasTag(childBefore, KITTY_TAGS.expense) &&
+          strProp(childBefore, KITTY_FIELDS.status) === "confirmed"
+        ) {
+          const childAfter = afterOf(childId);
+          // Deletions of confirmed expenses are handled below with a dedicated message;
+          // if the expense still exists, it is being moved/reparented out of its group.
+          if (childAfter !== undefined) {
+            const groupLabel = before.text.trim() || before.id;
+            return `Kept by Kitty — change it in Kitty. Moving an expense would take it out of ${groupLabel}.`;
+          }
+        }
+      }
+    }
+
     // 1. Immutability of existing #kitty-edit records
     if (before !== undefined && hasTag(before, KITTY_TAGS.edit)) {
       return `kitty-edit record ${before.id} is immutable and cannot be modified or deleted`;

@@ -1,7 +1,6 @@
 import { Effect, declarationPlugin, definePlugin } from "kb-ext-sdk";
 import { DockPoint, ViewPoint, provideView } from "kb-ext-sdk/page";
-import { KittyExpenseRowView, KittyGroupView, declaration } from "./kitty/schema.ts";
-import { ExpenseRow } from "./kitty/ui/ExpenseRow.tsx";
+import { KittyGroupView, declaration } from "./kitty/schema.ts";
 import { GroupPage } from "./kitty/ui/GroupPage.tsx";
 import { KittyDock } from "./kitty/ui/KittyDock.tsx";
 import { KittyDockIcon } from "./kitty/ui/icons.tsx";
@@ -18,14 +17,6 @@ export default definePlugin({
             placements: ["page", "inline"],
             sample: {},
             Component: GroupPage,
-          }),
-        ),
-        ctx.contribute(
-          ViewPoint,
-          provideView(KittyExpenseRowView, {
-            placements: ["row"],
-            sample: {},
-            Component: ExpenseRow,
           }),
         ),
         ctx.contribute(DockPoint, {

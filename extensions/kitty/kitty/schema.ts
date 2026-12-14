@@ -35,6 +35,7 @@ export const KITTY_MONEY_FIELD_TYPE = FIELD_TYPE_OPTIONS.prefix + KITTY_MONEY_TY
 const ref = (v: NodeId): PropValue => ({ t: "ref", v });
 const showNever: Record<NodeId, PropValue[]> = { "sys.f.show": [ref("sys.show.never")] };
 const showTucked: Record<NodeId, PropValue[]> = { "sys.f.show": [ref("sys.show.tucked")] };
+const showFilled: Record<NodeId, PropValue[]> = { "sys.f.show": [ref("sys.show.filled")] };
 
 function seedTag(
   id: NodeId,
@@ -127,15 +128,15 @@ function seedKittyNodes(at: string): readonly KbNode[] {
 
     // Group fields
     seedField(F.dates, "Dates", "sys.ft.text", "one", at),
-    seedField(F.currency, "Base currency", "sys.ft.text", "one", at),
+    seedField(F.currency, "Currency", "sys.ft.text", "one", at),
     seedField(F.members, "Members", "sys.ft.ref", "many", at, { "sys.f.targetTag": [ref(T.member)] }),
 
     // Member fields
     seedField(F.personId, "kb person id", "sys.ft.text", "one", at, showNever),
-    seedField(F.payHandle, "Pay handle", "sys.ft.text", "one", at),
+    seedField(F.payHandle, "Pay handle", "sys.ft.text", "one", at, showFilled),
 
     // Expense fields
-    seedField(F.date, "Expense date", "sys.ft.text", "one", at),
+    seedField(F.date, "Date", "sys.ft.text", "one", at),
     seedField(F.amount, "Amount", KITTY_MONEY_FIELD_TYPE, "one", at),
     seedField(F.origAmount, "Original amount", KITTY_MONEY_FIELD_TYPE, "one", at, showTucked),
     seedField(F.origCurrency, "Original currency", "sys.ft.text", "one", at, showTucked),

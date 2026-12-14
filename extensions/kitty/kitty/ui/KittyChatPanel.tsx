@@ -560,11 +560,13 @@ export function KittyChatPanel({
               style={{
                 margin: 0,
                 fontSize: "var(--type-ui, 13px)",
-                lineHeight: 1.5,
+                lineHeight: 1.55,
+                fontWeight: 400,
+                color: msg.id === "welcome" ? "var(--kitty-muted)" : "var(--foreground)",
               }}
             >
               {phoneMode && (
-                <span style={{ fontWeight: 700, marginRight: "6px" }}>
+                <span style={{ fontWeight: 700, marginRight: "6px", fontSize: "12px" }}>
                   <span className="kitty-hl">Kitty</span>
                 </span>
               )}
@@ -688,64 +690,70 @@ export function KittyChatPanel({
                 className={draft.doubtfulFields.includes("fxRate") ? "kitty-doubtful" : undefined}
                 style={{
                   display: "flex",
-                  flexWrap: "wrap",
-                  alignItems: "center",
+                  flexDirection: "column",
                   gap: "6px",
                   fontSize: "var(--type-label, 11px)",
                   color: "var(--kitty-muted)",
-                  padding: "4px 6px",
-                  borderRadius: "4px",
+                  padding: "7px 8px",
+                  borderRadius: "calc(var(--radius, 8px) - 2px)",
+                  border: "1px solid var(--kitty-hairline)",
                   background: "var(--background)",
                 }}
               >
-                <span className="kitty-num">
-                  {formatMinor(draft.origAmount, draft.origCurrency)} ({draft.origCurrency})
-                </span>
-                <span style={{ color: "var(--kitty-faint)" }}>
-                  {draft.fxSource === "frankfurter"
-                    ? "ECB / Frankfurter"
-                    : draft.fxSource === "group-last"
-                      ? "last group rate"
-                      : "manual rate"}
-                </span>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                  <span>rate</span>
-                  <input
-                    aria-label="FX rate"
-                    inputMode="decimal"
-                    value={fxRateInput}
-                    onChange={(ev) => setDraftFx(ev.target.value, fxDateInput)}
-                    style={{
-                      width: "64px",
-                      border: "1px solid var(--kitty-border)",
-                      borderRadius: "4px",
-                      padding: "2px 4px",
-                      background: "var(--background)",
-                      fontSize: "var(--type-label, 11px)",
-                    }}
-                  />
-                </label>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                  <span>date</span>
-                  <input
-                    aria-label="FX rate date"
-                    value={fxDateInput}
-                    onChange={(ev) => setDraftFx(fxRateInput, ev.target.value)}
-                    style={{
-                      width: "86px",
-                      border: "1px solid var(--kitty-border)",
-                      borderRadius: "4px",
-                      padding: "2px 4px",
-                      background: "var(--background)",
-                      fontSize: "var(--type-label, 11px)",
-                    }}
-                  />
-                </label>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                  <span className="kitty-num" style={{ fontWeight: 600, color: "var(--foreground)" }}>
+                    {formatMinor(draft.origAmount, draft.origCurrency)} {draft.origCurrency}
+                  </span>
+                  <span style={{ color: "var(--kitty-faint)" }}>
+                    {draft.fxSource === "frankfurter"
+                      ? "ECB / Frankfurter"
+                      : draft.fxSource === "group-last"
+                        ? "last group rate"
+                        : "manual rate"}
+                  </span>
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                    <span style={{ color: "var(--kitty-faint)" }}>Rate</span>
+                    <input
+                      aria-label="FX rate"
+                      inputMode="decimal"
+                      className="kitty-num"
+                      value={fxRateInput}
+                      onChange={(ev) => setDraftFx(ev.target.value, fxDateInput)}
+                      style={{
+                        width: "70px",
+                        border: "1px solid var(--kitty-border)",
+                        borderRadius: "4px",
+                        padding: "2px 6px",
+                        background: "var(--background)",
+                        fontSize: "var(--type-label, 11px)",
+                      }}
+                    />
+                  </label>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                    <span style={{ color: "var(--kitty-faint)" }}>Date</span>
+                    <input
+                      aria-label="FX rate date"
+                      className="kitty-num"
+                      value={fxDateInput}
+                      onChange={(ev) => setDraftFx(fxRateInput, ev.target.value)}
+                      style={{
+                        width: "90px",
+                        border: "1px solid var(--kitty-border)",
+                        borderRadius: "4px",
+                        padding: "2px 6px",
+                        background: "var(--background)",
+                        fontSize: "var(--type-label, 11px)",
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
             )}
 
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-              <span style={{ width: "54px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-muted)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+              <span style={{ width: "52px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-muted)" }}>
                 Paid by
               </span>
               {members.map((m) => {
@@ -766,7 +774,7 @@ export function KittyChatPanel({
                         ),
                       }))
                     }
-                    className={on ? "kitty-btn-primary" : "kitty-btn"}
+                    className="kitty-pill"
                   >
                     {m.name}
                   </button>
@@ -774,15 +782,15 @@ export function KittyChatPanel({
               })}
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-              <span style={{ width: "54px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-muted)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+              <span style={{ width: "52px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-muted)" }}>
                 Split
               </span>
               <button
                 type="button"
                 aria-pressed={draft.splitMode === "equal"}
                 onClick={() => setDraftSplitMode("equal")}
-                className={draft.splitMode === "equal" ? "kitty-btn-primary" : "kitty-btn"}
+                className="kitty-pill"
               >
                 Equal
               </button>
@@ -790,7 +798,7 @@ export function KittyChatPanel({
                 type="button"
                 aria-pressed={draft.splitMode === "shares"}
                 onClick={() => setDraftSplitMode("shares")}
-                className={draft.splitMode === "shares" ? "kitty-btn-primary" : "kitty-btn"}
+                className="kitty-pill"
               >
                 Shares (2:1)
               </button>
@@ -798,7 +806,7 @@ export function KittyChatPanel({
 
             <div
               className={draft.doubtfulFields.includes("shares") ? "kitty-doubtful" : undefined}
-              style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}
+              style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap", paddingLeft: "57px" }}
             >
               {members.map((m) => {
                 const share = draft.shares.find((s) => s.memberId === m.id);
@@ -809,9 +817,10 @@ export function KittyChatPanel({
                       type="button"
                       aria-pressed={on}
                       onClick={() => toggleDraftMember(m.id)}
-                      className={on ? "kitty-btn-primary" : "kitty-btn"}
-                      style={{ textDecoration: on ? "none" : "line-through", opacity: on ? 1 : 0.6 }}
+                      className="kitty-pill"
+                      style={{ textDecoration: on ? "none" : "line-through", opacity: on ? 1 : 0.55 }}
                     >
+                      {on ? "✓ " : ""}
                       {m.name}
                     </button>
                     {on && draft.splitMode === "shares" && (
@@ -837,8 +846,8 @@ export function KittyChatPanel({
               })}
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-              <span style={{ width: "54px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-muted)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+              <span style={{ width: "52px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-muted)" }}>
                 Category
               </span>
               <button
@@ -900,37 +909,55 @@ export function KittyChatPanel({
               Proposed change
             </span>
             <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              {proposal.changes.map((c, idx) => (
-                <div
-                  key={idx}
-                  className="kitty-num"
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "70px minmax(0, 1fr)",
-                    gap: "6px",
-                    fontSize: "var(--type-meta, 12px)",
-                  }}
-                >
-                  <span style={{ color: "var(--kitty-muted)" }}>{c.field}</span>
-                  <span>
-                    <span style={{ textDecoration: "line-through", color: "var(--kitty-faint)" }}>
-                      {c.field === "amount"
-                        ? formatMinor(Number(c.old), group.currency)
-                        : c.field === "payerId"
-                          ? nameOf(String(c.old))
-                          : JSON.stringify(c.old)}
+              {proposal.changes
+                .filter(
+                  (c) =>
+                    !(
+                      c.field === "origAmount" &&
+                      proposal.changes.some((other) => other.field === "amount")
+                    ),
+                )
+                .map((c, idx) => (
+                  <div
+                    key={idx}
+                    className="kitty-num"
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "70px minmax(0, 1fr)",
+                      gap: "6px",
+                      fontSize: "var(--type-meta, 12px)",
+                    }}
+                  >
+                    <span style={{ color: "var(--kitty-muted)" }}>
+                      {c.field === "payerId"
+                        ? "Paid by"
+                        : c.field === "description"
+                          ? "Name"
+                          : c.field.charAt(0).toUpperCase() + c.field.slice(1)}
                     </span>
-                    <span style={{ margin: "0 6px", color: "var(--kitty-faint)" }}>→</span>
-                    <span style={{ fontWeight: 600 }}>
-                      {c.field === "amount"
-                        ? formatMinor(Number(c.new), group.currency)
-                        : c.field === "payerId"
-                          ? nameOf(String(c.new))
-                          : JSON.stringify(c.new)}
+                    <span>
+                      <span style={{ textDecoration: "line-through", color: "var(--kitty-faint)" }}>
+                        {c.field === "amount"
+                          ? formatMinor(Number(c.old), group.currency)
+                          : c.field === "payerId"
+                            ? nameOf(String(c.old))
+                            : typeof c.old === "string"
+                              ? c.old
+                              : JSON.stringify(c.old)}
+                      </span>
+                      <span style={{ margin: "0 6px", color: "var(--kitty-faint)" }}>→</span>
+                      <span style={{ fontWeight: 600 }}>
+                        {c.field === "amount"
+                          ? formatMinor(Number(c.new), group.currency)
+                          : c.field === "payerId"
+                            ? nameOf(String(c.new))
+                            : typeof c.new === "string"
+                              ? c.new
+                              : JSON.stringify(c.new)}
+                      </span>
                     </span>
-                  </span>
-                </div>
-              ))}
+                  </div>
+                ))}
             </div>
             <span style={{ fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)" }}>
               From “{proposal.prompt}”. Applying writes a #kitty-edit you can revert.
@@ -969,13 +996,13 @@ export function KittyChatPanel({
           gap: "8px",
         }}
       >
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+        <div className="kitty-chip-row">
           {suggestions.map((s) => (
             <button
               key={s.label}
               type="button"
-              className="kitty-btn"
-              style={{ fontSize: "var(--type-label, 11px)", padding: "3px 8px" }}
+              className="kitty-pill"
+              style={{ fontSize: "var(--type-label, 11px)", padding: "3px 9px" }}
               onClick={() => {
                 if (s.prompt === null) {
                   fileRef.current?.click();

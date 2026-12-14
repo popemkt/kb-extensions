@@ -11,6 +11,7 @@ import { CATEGORY_COLORS, tagChipStyle } from "./styles.ts";
 export function ExpenseRow({ host }: ViewProps<unknown>) {
   const rowId = host.placement === "row" ? host.row.id : undefined;
   const node = useNode(rowId);
+  const parentNode = useNode(node?.parent ?? undefined);
   const payerRef = node?.props[KITTY_FIELDS.payer]?.[0];
   const payerId = payerRef?.t === "ref" ? payerRef.v : undefined;
   const payerNode = useNode(payerId);
@@ -19,8 +20,15 @@ export function ExpenseRow({ host }: ViewProps<unknown>) {
 
   const amtProp = node?.props[KITTY_FIELDS.amount]?.[0];
   const amount = amtProp?.t === "num" ? amtProp.v : null;
-  const curProp = node?.props[KITTY_FIELDS.origCurrency]?.[0];
-  const currency = curProp?.t === "str" ? curProp.v : "EUR";
+  const origAmtProp = node?.props[KITTY_FIELDS.origAmount]?.[0];
+  const origAmount = origAmtProp?.t === "num" ? origAmtProp.v : amount;
+  const origCurProp = node?.props[KITTY_FIELDS.origCurrency]?.[0];
+  const origCurrency = origCurProp?.t === "str" ? origCurProp.v : null;
+  const groupCurProp = parentNode?.props[KITTY_FIELDS.currency]?.[0];
+  const baseCurrency =
+    groupCurProp?.t === "str" ? groupCurProp.v : (origCurrency ?? "EUR");
+  const isForeign =
+    origCurrency !== null && origCurrency !== baseCurrency && origAmount !== null;
   const catProp = node?.props[KITTY_FIELDS.category]?.[0];
   const cat = (catProp?.t === "str" ? catProp.v : "Other") as ExpenseCategory;
   const voidProp = node?.props[KITTY_FIELDS.voided]?.[0];
@@ -89,14 +97,33 @@ export function ExpenseRow({ host }: ViewProps<unknown>) {
       {amount !== null && (
         <span
           style={{
+            display: "inline-flex",
+            alignItems: "baseline",
+            gap: "5px",
             fontVariantNumeric: "tabular-nums",
-            fontWeight: 600,
-            fontSize: "var(--type-ui, 13px)",
             whiteSpace: "nowrap",
-            textDecoration: voided ? "line-through" : "none",
           }}
         >
-          {formatMinor(amount, currency)}
+          {isForeign && (
+            <span
+              style={{
+                fontSize: "var(--type-caption, 11px)",
+                color: "var(--faint-foreground)",
+                textDecoration: voided ? "line-through" : "none",
+              }}
+            >
+              {formatMinor(origAmount, origCurrency)}
+            </span>
+          )}
+          <span
+            style={{
+              fontWeight: 600,
+              fontSize: "var(--type-ui, 13px)",
+              textDecoration: voided ? "line-through" : "none",
+            }}
+          >
+            {formatMinor(amount, baseCurrency)}
+          </span>
         </span>
       )}
     </div>

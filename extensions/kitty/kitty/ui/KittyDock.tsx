@@ -23,6 +23,12 @@ export function KittyDock({ onClose }: { readonly onClose: () => void }) {
   const [pickedGroupId, setPickedGroupId] = useState<NodeId | null>(null);
   const [toast, setToast] = useState<DockToast | null>(null);
 
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), toast.act ? 8000 : 5000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
   const activeGroupId = focus.groupId ?? pickedGroupId ?? groups[0]?.id ?? null;
 
   useEffect(() => {
@@ -163,13 +169,14 @@ export function KittyDock({ onClose }: { readonly onClose: () => void }) {
           role="status"
           style={{
             position: "absolute",
-            bottom: "12px",
+            top: "52px",
             left: "12px",
             right: "12px",
             zIndex: 20,
             borderRadius: "var(--radius, 8px)",
             border: "1px solid var(--kitty-border)",
             background: "var(--popover, var(--background))",
+            color: "var(--popover-foreground, var(--foreground))",
             padding: "8px 10px",
             display: "flex",
             alignItems: "center",

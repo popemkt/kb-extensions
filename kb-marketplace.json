@@ -13,7 +13,7 @@
     },
     {
       "name": "link-to",
-      "description": "\"Link to a topic…\" in the node menu: a command and a picker step written as data",
+      "description": "\"Link to a topic\u2026\" in the node menu: a command and a picker step written as data",
       "source": {
         "github": "popemkt/kb-extensions",
         "path": "extensions/link-to",
@@ -31,7 +31,7 @@
     },
     {
       "name": "outline-keys",
-      "description": "Keys for the outline: Alt-↑/↓ move a row, and ⌘⇧S stars it",
+      "description": "Keys for the outline: Alt-\u2191/\u2193 move a row, and \u2318\u21e7S stars it",
       "source": {
         "github": "popemkt/kb-extensions",
         "path": "extensions/outline-keys",
@@ -53,7 +53,7 @@
       "source": {
         "github": "popemkt/kb-extensions",
         "path": "extensions/kitty",
-        "rev": "ec0c2f694d75d9a152c00964d1a82032c07c74ba"
+        "rev": "af647e612a5441126b8db3b2c235d7d98b3d497c"
       }
     }
   ]

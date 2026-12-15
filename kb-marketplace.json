@@ -13,7 +13,7 @@
     },
     {
       "name": "link-to",
-      "description": "\"Link to a topic…\" in the node menu: a command and a picker step written as data",
+      "description": "\"Link to a topic\u2026\" in the node menu: a command and a picker step written as data",
       "source": {
         "github": "popemkt/kb-extensions",
         "path": "extensions/link-to",
@@ -31,7 +31,7 @@
     },
     {
       "name": "outline-keys",
-      "description": "Keys for the outline: Alt-↑/↓ move a row, and ⌘⇧S stars it",
+      "description": "Keys for the outline: Alt-\u2191/\u2193 move a row, and \u2318\u21e7S stars it",
       "source": {
         "github": "popemkt/kb-extensions",
         "path": "extensions/outline-keys",
@@ -45,6 +45,15 @@
         "github": "popemkt/kb-extensions",
         "path": "extensions/callout",
         "rev": "add260e1cca529cff0bd7cdb50c99ae9dd585571"
+      }
+    },
+    {
+      "name": "kitty",
+      "description": "Shared group expenses with rules-first AI capture, receipt scan, audit trail, and minimal settle-up.",
+      "source": {
+        "github": "popemkt/kb-extensions",
+        "path": "extensions/kitty",
+        "rev": "e45b9c2184ee0f663735b976c7163268057e8410"
       }
     }
   ]

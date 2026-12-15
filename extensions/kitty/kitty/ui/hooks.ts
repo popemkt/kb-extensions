@@ -1,0 +1,232 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { NodeId, PropValue } from "kb-ext-sdk";
+import { invokeAction, useActionAvailable, useNode, useQuery } from "kb-ext-sdk/page";
+import {
+  decodeExpense,
+  decodeGroup,
+  decodeMember,
+  nodeHasTag,
+  type RawNodeLike,
+} from "../ledger.ts";
+import {
+  KITTY_TAGS,
+  type KittyExpense,
+  type KittyGroup,
+  type KittyMember,
+} from "../schema.ts";
+
+/** Tiny shared event bus so opening a group/expense in GroupPage scopes the Kitty Dock too. */
+interface KittyUiFocus {
+  readonly groupId: NodeId | null;
+  readonly expenseId: NodeId | null;
+}
+
+let currentFocus: KittyUiFocus = { groupId: null, expenseId: null };
+const listeners = new Set<(next: KittyUiFocus) => void>();
+
+export function setKittyUiFocus(next: Partial<KittyUiFocus>): void {
+  currentFocus = { ...currentFocus, ...next };
+  for (const fn of listeners) fn(currentFocus);
+}
+
+export function useKittyUiFocus(): KittyUiFocus {
+  const [focus, setFocus] = useState<KittyUiFocus>(currentFocus);
+  useEffect(() => {
+    listeners.add(setFocus);
+    return () => {
+      listeners.delete(setFocus);
+    };
+  }, []);
+  return focus;
+}
+
+function flattenTree(raw: unknown, out: Map<NodeId, RawNodeLike> = new Map()): RawNodeLike | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec["id"] !== "string" || rec["missing"] === true) return null;
+  const id = rec["id"];
+  const text = typeof rec["text"] === "string" ? rec["text"] : "";
+  const props =
+    typeof rec["props"] === "object" && rec["props"] !== null
+      ? (rec["props"] as Record<NodeId, PropValue[]>)
+      : {};
+  const rawChildren = Array.isArray(rec["children"]) ? rec["children"] : [];
+  const childIds: NodeId[] = [];
+  for (const child of rawChildren) {
+    if (typeof child === "string") {
+      childIds.push(child);
+    } else if (typeof child === "object" && child !== null) {
+      const cRec = child as Record<string, unknown>;
+      if (typeof cRec["id"] === "string") {
+        childIds.push(cRec["id"]);
+        flattenTree(child, out);
+      }
+    }
+  }
+  const node: RawNodeLike = { id, text, props, children: childIds };
+  out.set(id, node);
+  return node;
+}
+
+const GROUPS_QUERY = `[:find ?id ?text :where [?t :node/id "${KITTY_TAGS.group}"] [?g :f/sys.f.type ?t] [?g :node/id ?id] [?g :node/text ?text]]`;
+
+export function useKittyGroups(): readonly { readonly id: NodeId; readonly name: string }[] {
+  const { rows } = useQuery(GROUPS_QUERY);
+  return useMemo(() => {
+    if (!rows) return [];
+    return rows
+      .filter((r): r is [string, string] => typeof r[0] === "string")
+      .map(([id, text]) => ({ id, name: typeof text === "string" && text ? text : id }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+}
+
+export interface KittyGroupData {
+  readonly group: KittyGroup | null;
+  readonly members: readonly KittyMember[];
+  readonly expenses: readonly KittyExpense[];
+  readonly callerMemberId: NodeId | null;
+  readonly callerName: string | null;
+  readonly loading: boolean;
+  readonly refresh: () => void;
+}
+
+export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGroupData {
+  const liveGroupNode = useNode(groupId ?? undefined);
+  const watchExpensesEdn = groupId
+    ? `[:find ?id ?text ?amt ?voided ?payer ?cat :where [?g :node/id ${JSON.stringify(groupId)}] [?g :node/child ?e] [?e :node/id ?id] [?e :node/text ?text] [?e :f/kitty.f.amount ?amt] [?e :f/kitty.f.voided ?voided] [?e :f/kitty.f.payer ?payer] [?e :f/kitty.f.category ?cat]]`
+    : null;
+  const watchSubNodesEdn = groupId
+    ? `[:find ?cid :where [?g :node/id ${JSON.stringify(groupId)}] [?g :node/child ?e] [?e :node/child ?c] [?c :node/id ?cid]]`
+    : null;
+
+  const { rows: expRows } = useQuery(watchExpensesEdn);
+  const { rows: subRows } = useQuery(watchSubNodesEdn);
+
+  const [tick, setTick] = useState(0);
+  const refresh = useCallback(() => setTick((t) => t + 1), []);
+
+  const [state, setState] = useState<{
+    group: KittyGroup | null;
+    members: readonly KittyMember[];
+    expenses: readonly KittyExpense[];
+    callerMemberId: NodeId | null;
+    callerName: string | null;
+    loading: boolean;
+  }>({
+    group: null,
+    members: [],
+    expenses: [],
+    callerMemberId: null,
+    callerName: null,
+    loading: Boolean(groupId),
+  });
+
+  const liveKey = useMemo(
+    () =>
+      JSON.stringify({
+        groupId,
+        text: liveGroupNode?.text,
+        children: liveGroupNode?.children,
+        props: liveGroupNode?.props,
+        expCount: expRows?.length ?? 0,
+        expSig: expRows,
+        subCount: subRows?.length ?? 0,
+        tick,
+      }),
+    [groupId, liveGroupNode, expRows, subRows, tick],
+  );
+
+  useEffect(() => {
+    if (!groupId) {
+      setState({
+        group: null,
+        members: [],
+        expenses: [],
+        callerMemberId: null,
+        callerName: null,
+        loading: false,
+      });
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const [groupRes, whoamiRes] = await Promise.all([
+        invokeAction("node.get", { id: groupId, depth: 2 }),
+        invokeAction("ext.kitty.whoami", { groupId }),
+      ]);
+      if (cancelled) return;
+      if (groupRes.status !== "succeeded") {
+        setState((prev) => ({ ...prev, loading: false }));
+        return;
+      }
+      const map = new Map<NodeId, RawNodeLike>();
+      const root = flattenTree((groupRes.output as { readonly node?: unknown } | null)?.node, map);
+      if (root === null) {
+        setState((prev) => ({ ...prev, loading: false }));
+        return;
+      }
+      const group = decodeGroup(root);
+
+      const memberResults = await Promise.all(
+        group.memberIds.map((mid) => invokeAction("node.get", { id: mid, depth: 0 })),
+      );
+      if (cancelled) return;
+
+      const members: KittyMember[] = [];
+      for (const mr of memberResults) {
+        if (mr.status === "succeeded") {
+          const mNode = flattenTree((mr.output as { readonly node?: unknown } | null)?.node);
+          if (mNode !== null) members.push(decodeMember(mNode));
+        }
+      }
+      const memberNames = new Map(members.map((m) => [m.id, m.name]));
+      const expenses: KittyExpense[] = [];
+      for (const childId of root.children) {
+        const child = map.get(childId);
+        if (child !== undefined && nodeHasTag(child, KITTY_TAGS.expense)) {
+          const exp = decodeExpense(
+            child,
+            group.id,
+            (id) => map.get(id),
+            (id) => memberNames.get(id),
+          );
+          if (exp !== null) expenses.push(exp);
+        }
+      }
+
+      let callerMemberId: NodeId | null = members[0]?.id ?? null;
+      let callerName: string | null = members[0]?.name ?? null;
+      if (whoamiRes.status === "succeeded") {
+        const w = whoamiRes.output as {
+          readonly person?: { readonly name?: string } | null;
+          readonly member?: KittyMember | null;
+        } | null;
+        if (w?.member) {
+          callerMemberId = w.member.id;
+          callerName = w.member.name;
+        } else if (w?.person?.name) {
+          callerName = w.person.name;
+        }
+      }
+
+      setState({
+        group,
+        members,
+        expenses,
+        callerMemberId,
+        callerName,
+        loading: false,
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [groupId, liveKey]);
+
+  return { ...state, refresh };
+}
+
+export function useKittyAiAvailable(): boolean | null {
+  return useActionAvailable("ext.agent.complete");
+}

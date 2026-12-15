@@ -1,0 +1,40 @@
+{
+  "description": "Shared group expenses with rules-first AI capture, receipt scan, audit trail, and minimal settle-up.",
+  "author": "popemkt",
+  "homepage": "https://github.com/popemkt/kb-extensions/tree/main/extensions/kitty",
+  "repository": "https://github.com/popemkt/kb-extensions",
+  "license": "MIT",
+  "capabilities": {
+    "network": { "hosts": ["api.frankfurter.dev"] },
+    "storage": [],
+    "secrets": [],
+    "data": {
+      "reads": [
+        "#kitty-group",
+        "#kitty-member",
+        "#kitty-expense",
+        "#kitty-share",
+        "#kitty-item",
+        "#kitty-edit"
+      ],
+      "writes": [
+        "#kitty-group",
+        "#kitty-member",
+        "#kitty-expense",
+        "#kitty-share",
+        "#kitty-item",
+        "#kitty-edit"
+      ]
+    },
+    "page": "full",
+    "services": [],
+    "approvals": [
+      "kitty.add",
+      "kitty.edit",
+      "kitty.revert",
+      "kitty.void",
+      "kitty.restore",
+      "kitty.settle"
+    ]
+  }
+}

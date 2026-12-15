@@ -54,6 +54,7 @@ for dir in "$here"/extensions/*/ "$here"/samples/*/; do
   [ -d "$dir" ] || continue
   name=$(basename "$dir")
   cp "$dir/$name.ts" "$root/.kb/extensions/"
+  [ ! -f "$dir/$name.manifest.json" ] || cp "$dir/$name.manifest.json" "$root/.kb/extensions/"
   [ ! -f "$dir/$name.page.tsx" ] || cp "$dir/$name.page.tsx" "$root/.kb/extensions/"
   [ ! -d "$dir/$name" ] || cp -R "$dir/$name" "$root/.kb/extensions/"
 done

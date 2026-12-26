@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 env:
   # The kb whose gates admit these extensions: a full commit, moved on purpose.
-  KB_REF: 7c82bc51469286b66cec1fba69bfbb6fa9cb7c25
+  KB_REF: 8a7e1061b364b3995438abcd52212bba98fe8666
 jobs:
   check:
     runs-on: ubuntu-latest

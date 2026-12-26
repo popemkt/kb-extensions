@@ -1,0 +1,22 @@
+{
+  "description": "Comment on anything on kb's screen, and copy the comments for an agent. Hosts Agentation 3.1.2.",
+  "author": "popemkt",
+  "homepage": "https://github.com/popemkt/kb-extensions/tree/main/extensions/agentation",
+  "repository": "https://github.com/popemkt/kb-extensions",
+  "license": "MIT AND PolyForm-Shield-1.0.0",
+  "capabilities": {
+    "network": { "hosts": ["a webhook you name in Agentation's settings, and nothing until you do"] },
+    "storage": [
+      {
+        "kind": "database",
+        "what": "your comments, and whether the toolbar is on",
+        "where": "this browser's localStorage"
+      }
+    ],
+    "secrets": [],
+    "data": { "reads": ["the text of the nodes you comment on"], "writes": [] },
+    "page": "full",
+    "services": [],
+    "approvals": []
+  }
+}

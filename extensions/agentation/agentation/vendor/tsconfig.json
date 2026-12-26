@@ -1,0 +1,5 @@
+{
+  "compilerOptions": {
+    "paths": { "react-dom": ["./react-dom/react-dom.production.js"] }
+  }
+}

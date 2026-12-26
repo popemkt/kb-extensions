@@ -25,6 +25,6 @@ export const declaration = defineExtension({
       updatedAt: at,
     },
   ],
-  views: [viewDef(CalloutView, { body: () => ["A callout: the row's text, set apart."] })],
+  views: [viewDef(CalloutView, () => ({ body: ["A callout: the row's text, set apart."] }))],
   tagRowViews: { [CALLOUT]: CalloutView },
 });

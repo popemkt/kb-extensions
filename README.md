@@ -12,6 +12,7 @@ browse it under Settings → Extensions → Add extension, or with
 | [`outline-keys`](extensions/outline-keys) | Keys for the outline: Alt-↑/↓ move a row, and ⌘⇧S stars it |
 | [`callout`](extensions/callout) | Rows tagged #callout drawn as a callout: a tinted box with a mark, around the row's own text |
 | [`kitty`](extensions/kitty) | Shared group expenses with rules-first AI capture, receipt scan, audit trail, and minimal settle-up |
+| [`agentation`](extensions/agentation) | Comment on anything on kb's screen, and copy the comments for an agent: hosts Agentation, which has [its own licence](extensions/agentation#agentation) |
 
 ## Samples
 
@@ -109,4 +110,4 @@ KB=/path/to/kb/bin/kb scripts/check
 3. Commit it. Then add its entry to `kb-marketplace.json`, pinned to that
    commit's full id, and commit the index.
 
-MIT licensed.
+MIT licensed, except a library an extension carries, which has its own licence beside it.

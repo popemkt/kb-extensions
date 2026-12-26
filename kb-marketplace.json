@@ -55,6 +55,15 @@
         "path": "extensions/kitty",
         "rev": "35876306a2acce5e0743232194feb7ff3282401e"
       }
+    },
+    {
+      "name": "agentation",
+      "description": "Comment on anything on kb's screen, and copy the comments for an agent. Hosts Agentation 3.1.2.",
+      "source": {
+        "github": "popemkt/kb-extensions",
+        "path": "extensions/agentation",
+        "rev": "a683ef80c4400fcfb42b7f76acd3e55fd960c8df"
+      }
     }
   ]
 }

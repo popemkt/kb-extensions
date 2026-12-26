@@ -44,7 +44,7 @@
       "source": {
         "github": "popemkt/kb-extensions",
         "path": "extensions/callout",
-        "rev": "add260e1cca529cff0bd7cdb50c99ae9dd585571"
+        "rev": "19b516a858b130e5017c82480acd11d32124232d"
       }
     },
     {
@@ -53,7 +53,7 @@
       "source": {
         "github": "popemkt/kb-extensions",
         "path": "extensions/kitty",
-        "rev": "e45b9c2184ee0f663735b976c7163268057e8410"
+        "rev": "35876306a2acce5e0743232194feb7ff3282401e"
       }
     },
     {

@@ -225,9 +225,9 @@ export const declaration = defineExtension({
     },
   ],
   views: [
-    viewDef(KittyGroupView, {
-      body: () => ["Kitty shared-expenses group: balances, settle-up plan, and searchable ledger."],
-    }),
+    viewDef(KittyGroupView, () => ({
+      body: ["Kitty shared-expenses group: balances, settle-up plan, and searchable ledger."],
+    })),
   ],
   tagDefaultViews: { [KITTY_TAGS.group]: KittyGroupView },
 });

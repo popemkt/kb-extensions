@@ -79,6 +79,8 @@ function makeCall(graph: readonly KbNode[], writes: readonly NodeWrite[]): Commi
   return {
     invocation: { id: "node.batch", input: {}, actor: "human", approved: true },
     action: { id: "node.batch", mode: { kind: "write" } },
+    family: null,
+    within: [],
     signal: new AbortController().signal,
     writes,
     nodeOf: (id) => byId.get(id),

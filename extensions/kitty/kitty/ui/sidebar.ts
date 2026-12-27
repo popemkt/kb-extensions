@@ -1,17 +1,24 @@
-import type { NodeId } from "kb-ext-sdk";
+import type { ActionReceipt, NodeId } from "kb-ext-sdk";
+import { KITTY_TAGS } from "../model.ts";
 
 export const VISIBLE_GROUP_LIMIT = 8;
+export const GROUP_BATCH_SIZE = 20;
+export const GROUPS_QUERY = `[:find ?id ?text :where [?t :node/id "${KITTY_TAGS.group}"] [?g :f/sys.f.type ?t] [?g :node/id ?id] [?g :node/text ?text]]`;
 
 export interface KittySidebarGroup {
   readonly id: NodeId;
   readonly name: string;
 }
 
-/**
- * Normalize live Datalog `[?id ?text]` rows for `#kitty-group` nodes:
- * trims names, falls back to "Untitled group" when blank, deduplicates by id,
- * and sorts alphabetically with a deterministic id tie-breaker.
- */
+export type InvokeActionFn = (
+  id: string,
+  input?: Readonly<Record<string, unknown>>,
+) => Promise<ActionReceipt>;
+
+export type ActionOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message: string; readonly rejected?: boolean };
+
 export function parseKittyGroupRows(
   rows: readonly (readonly unknown[])[] | null,
 ): readonly KittySidebarGroup[] {
@@ -20,9 +27,8 @@ export function parseKittyGroupRows(
   for (const row of rows) {
     const id = row[0];
     if (typeof id !== "string" || id.length === 0) continue;
-    const rawText = row[1];
-    const trimmed = typeof rawText === "string" ? rawText.trim() : "";
-    byId.set(id, trimmed.length > 0 ? trimmed : "Untitled group");
+    const text = typeof row[1] === "string" ? row[1].trim() : "";
+    byId.set(id, text || "Untitled group");
   }
   return Array.from(byId.entries(), ([id, name]) => ({ id, name })).sort(
     (a, b) =>
@@ -30,150 +36,113 @@ export function parseKittyGroupRows(
   );
 }
 
-export interface VisibleSidebarGroups {
-  readonly visible: readonly KittySidebarGroup[];
-  readonly hiddenCount: number;
-  readonly expanded: boolean;
-}
-
-/**
- * Cap the initial list when a store has many groups so the sidebar stays tidy,
- * while always keeping the currently open group visible in place.
- */
 export function visibleSidebarGroups(
   groups: readonly KittySidebarGroup[],
   activeId: NodeId | null,
-  showAll: boolean,
-  limit: number = VISIBLE_GROUP_LIMIT,
-): VisibleSidebarGroups {
-  if (groups.length <= limit) {
-    return { visible: groups, hiddenCount: 0, expanded: false };
+  limit = VISIBLE_GROUP_LIMIT,
+  batchSize = GROUP_BATCH_SIZE,
+) {
+  const cap = Math.max(VISIBLE_GROUP_LIMIT, limit);
+  if (groups.length <= cap) {
+    return {
+      visible: groups,
+      hiddenCount: 0,
+      nextBatch: 0,
+      canCollapse: cap > VISIBLE_GROUP_LIMIT && groups.length > VISIBLE_GROUP_LIMIT,
+    };
   }
-  if (showAll) {
-    return { visible: groups, hiddenCount: 0, expanded: true };
+  let activeBelow: KittySidebarGroup | undefined;
+  if (activeId !== null) {
+    for (let i = cap; i < groups.length; i++) {
+      if (groups[i]?.id === activeId) {
+        activeBelow = groups[i];
+        break;
+      }
+    }
   }
-  const head = groups.slice(0, limit);
-  const activeGroup =
-    activeId === null
-      ? undefined
-      : groups.slice(limit).find((group) => group.id === activeId);
-  const visible = activeGroup === undefined ? head : [...head, activeGroup];
+  const visible = activeBelow ? [...groups.slice(0, cap), activeBelow] : groups.slice(0, cap);
+  const hiddenCount = groups.length - visible.length;
   return {
     visible,
-    hiddenCount: groups.length - visible.length,
-    expanded: false,
+    hiddenCount,
+    nextBatch: Math.min(batchSize, hiddenCount),
+    canCollapse: cap > VISIBLE_GROUP_LIMIT,
   };
 }
 
-/** Canonical kb path for opening a node in its default view (`/node/<id>`). */
-export function nodeHref(id: NodeId): string {
-  return `/node/${encodeURIComponent(id)}`;
-}
+export const nodeHref = (id: NodeId): string => `/node/${encodeURIComponent(id)}`;
 
-function safeDecode(segment: string): string {
+export function activeNodeIdFromPath(pathname: string): NodeId | null {
+  const match = /^\/node\/([^/]+)(?:\/[^/]+)?\/?$/.exec(pathname);
+  if (match?.[1] === undefined) return null;
   try {
-    return decodeURIComponent(segment);
+    return decodeURIComponent(match[1]);
   } catch {
-    return segment;
+    return match[1];
   }
 }
 
-export interface RouteLike {
-  readonly view?: { readonly id?: string } | null;
-  readonly params?: unknown;
+export function queryErrorMessage(error: string | null, overBudget: boolean): string | null {
+  if (error !== null && error.trim().length > 0) return error;
+  return overBudget ? "Could not load groups (query timed out)" : null;
 }
 
-/**
- * Determine which node id the current page stands at, from kb's matched route
- * (`layout.node`) or the address bar (`/node/<id>[/<view>]` or outline zoom
- * `/outline/<id>`).
- */
-export function activeNodeIdFromRoute(
-  route: RouteLike | null,
-  pathname?: string,
-): NodeId | null {
-  if (route?.view?.id === "layout.node" && typeof route.params === "object" && route.params !== null) {
-    const node = (route.params as { readonly node?: unknown }).node;
-    if (typeof node === "string" && node.length > 0) return node;
-  }
-  const path =
-    pathname ?? (typeof window !== "undefined" ? window.location.pathname || "/" : "");
-  const nodeMatch = /^\/node\/([^/]+)(?:\/[^/]+)?\/?$/.exec(path);
-  if (nodeMatch?.[1] !== undefined) {
-    return safeDecode(nodeMatch[1]);
-  }
-  const outlineMatch = /^(?:\/o\/[^/]+)?\/outline\/([^/]+)\/?$/.exec(path);
-  if (outlineMatch?.[1] !== undefined) {
-    return safeDecode(outlineMatch[1]);
-  }
-  return null;
-}
+const errorText = (err: unknown, fallback: string): string =>
+  err instanceof Error && err.message.trim().length > 0 ? err.message : fallback;
 
-/**
- * Navigate kb's focused pane to `/node/<id>` the same way kb's router does:
- * push a history entry carrying `kbPathIndex` / `kbPushedAt` and dispatch
- * `popstate` so kb's `subscribePath` listeners update the pane and Back/Forward
- * state without a page reload. With `openInNewTab`, open `/node/<id>` in a new
- * browser tab (matching ⌘-click / Ctrl-click in kb's sidebar).
- */
-export function navigateToNode(id: NodeId, openInNewTab = false): boolean {
-  if (typeof window === "undefined") return false;
-  const to = nodeHref(id);
+export async function openGroupNode(
+  invoke: InvokeActionFn,
+  id: NodeId,
+  openInNewTab = false,
+): Promise<ActionOutcome> {
   if (openInNewTab) {
-    window.open(to, "_blank", "noopener,noreferrer");
-    return true;
+    if (typeof window !== "undefined") window.open(nodeHref(id), "_blank", "noopener,noreferrer");
+    return { ok: true };
   }
-  const current = `${window.location.pathname || "/"}${window.location.search}${window.location.hash}`;
-  if (current === to) return false;
-  const rawState: unknown = window.history.state;
-  const prevIdx =
-    typeof rawState === "object" &&
-    rawState !== null &&
-    "kbPathIndex" in rawState &&
-    typeof (rawState as { readonly kbPathIndex?: unknown }).kbPathIndex === "number" &&
-    Number.isSafeInteger((rawState as { readonly kbPathIndex: number }).kbPathIndex) &&
-    (rawState as { readonly kbPathIndex: number }).kbPathIndex >= 0
-      ? (rawState as { readonly kbPathIndex: number }).kbPathIndex
-      : 0;
-  const nextState = { kbPushedAt: Date.now(), kbPathIndex: prevIdx + 1 };
-  window.history.pushState(nextState, "", to);
-  const popEvent =
-    typeof PopStateEvent === "function"
-      ? new PopStateEvent("popstate", { state: nextState })
-      : new Event("popstate");
-  window.dispatchEvent(popEvent);
-  return true;
+  try {
+    const receipt = await invoke("ui.navigate", { node: id });
+    if (receipt.status !== "succeeded") {
+      return { ok: false, message: receipt.message || "Could not open group" };
+    }
+    const out = receipt.output as { readonly outcome?: unknown; readonly reason?: unknown } | null;
+    if (out?.outcome === "rejected") {
+      return {
+        ok: false,
+        rejected: true,
+        message: typeof out.reason === "string" && out.reason ? out.reason : "Could not open group",
+      };
+    }
+    if (out?.outcome === "no-tab" || out?.outcome === "timed-out") {
+      return { ok: false, message: `Navigation ${out.outcome}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, message: errorText(err, "Could not open group") };
+  }
 }
 
-/**
- * Move keyboard focus across buttons inside the Kitty sidebar section with
- * ArrowUp / ArrowDown / Home / End, complementing standard Tab navigation.
- */
-export function handleSidebarSectionKeyDown(
-  event: Pick<KeyboardEvent, "key" | "preventDefault" | "target">,
-  container: ParentNode | null,
-): boolean {
-  if (container === null) return false;
-  if (
-    event.key !== "ArrowDown" &&
-    event.key !== "ArrowUp" &&
-    event.key !== "Home" &&
-    event.key !== "End"
-  ) {
-    return false;
+export async function createKittyGroup(
+  invoke: InvokeActionFn,
+  options?: { readonly onNavigated?: () => void; readonly retryDelayMs?: number },
+): Promise<ActionOutcome> {
+  let added: ActionReceipt;
+  try {
+    added = await invoke("node.add", { text: "New group", parent: null, tags: [KITTY_TAGS.group] });
+  } catch (err) {
+    return { ok: false, message: errorText(err, "Could not create group") };
   }
-  const buttons = Array.from(
-    container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-  );
-  if (buttons.length === 0) return false;
-  const currentIdx = buttons.indexOf(event.target as HTMLButtonElement);
-  if (currentIdx === -1) return false;
-  let nextIdx = currentIdx;
-  if (event.key === "ArrowDown") nextIdx = (currentIdx + 1) % buttons.length;
-  else if (event.key === "ArrowUp") nextIdx = (currentIdx - 1 + buttons.length) % buttons.length;
-  else if (event.key === "Home") nextIdx = 0;
-  else if (event.key === "End") nextIdx = buttons.length - 1;
-  event.preventDefault();
-  buttons[nextIdx]?.focus();
-  return true;
+  if (added.status !== "succeeded") {
+    return { ok: false, message: added.message || "Could not create group" };
+  }
+  const createdId = (added.output as { readonly id?: unknown } | null)?.id;
+  if (typeof createdId !== "string" || createdId.length === 0) {
+    return { ok: false, message: "Created group returned no node id" };
+  }
+  let nav = await openGroupNode(invoke, createdId, false);
+  if (!nav.ok && nav.rejected) {
+    await new Promise((r) => setTimeout(r, options?.retryDelayMs ?? 80));
+    nav = await openGroupNode(invoke, createdId, false);
+  }
+  if (nav.ok) options?.onNavigated?.();
+  return nav;
 }

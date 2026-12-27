@@ -14,7 +14,6 @@ import {
   type KittyGroup,
   type KittyMember,
 } from "../schema.ts";
-import { parseKittyGroupRows, type KittySidebarGroup } from "./sidebar.ts";
 
 /** Tiny shared event bus so opening a group/expense in GroupPage scopes the Kitty Dock too. */
 interface KittyUiFocus {
@@ -71,20 +70,15 @@ function flattenTree(raw: unknown, out: Map<NodeId, RawNodeLike> = new Map()): R
 
 const GROUPS_QUERY = `[:find ?id ?text :where [?t :node/id "${KITTY_TAGS.group}"] [?g :f/sys.f.type ?t] [?g :node/id ?id] [?g :node/text ?text]]`;
 
-export interface KittyGroupsState {
-  readonly groups: readonly KittySidebarGroup[];
-  readonly loaded: boolean;
-  readonly error: string | null;
-}
-
-export function useKittyGroupsState(): KittyGroupsState {
-  const { rows, error } = useQuery(GROUPS_QUERY);
-  const groups = useMemo(() => parseKittyGroupRows(rows), [rows]);
-  return { groups, loaded: rows !== null, error };
-}
-
-export function useKittyGroups(): readonly KittySidebarGroup[] {
-  return useKittyGroupsState().groups;
+export function useKittyGroups(): readonly { readonly id: NodeId; readonly name: string }[] {
+  const { rows } = useQuery(GROUPS_QUERY);
+  return useMemo(() => {
+    if (!rows) return [];
+    return rows
+      .filter((r): r is [string, string] => typeof r[0] === "string")
+      .map(([id, text]) => ({ id, name: typeof text === "string" && text ? text : id }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
 }
 
 export interface KittyGroupData {

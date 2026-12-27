@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { NodeId } from "kb-ext-sdk";
-import { invokeAction, type ViewProps } from "kb-ext-sdk/page";
+import { NodeTags, invokeAction, type ViewProps } from "kb-ext-sdk/page";
 import {
   computeBalances,
   computeSettleUpPlan,
@@ -1900,9 +1900,13 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
                 {group.name}
               </h1>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <span style={tagChipStyle("#eab308")}>
-                  <span style={{ opacity: 0.6 }}>#</span>kitty-group
-                </span>
+                {typeof NodeTags === "function" ? (
+                  <NodeTags nodeId={group.id} />
+                ) : (
+                  <span style={tagChipStyle("#eab308")}>
+                    <span style={{ opacity: 0.6 }}>#</span>kitty-group
+                  </span>
+                )}
                 {group.dates && (
                   <span style={{ fontSize: "var(--type-meta, 12px)", color: "var(--kitty-muted)" }}>
                     {group.dates}

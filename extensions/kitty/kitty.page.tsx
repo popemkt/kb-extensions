@@ -1,8 +1,16 @@
 import { Effect, declarationPlugin, definePlugin } from "kb-ext-sdk";
-import { DockPoint, ValueKindPoint, ViewPoint, provideValueKind, provideView } from "kb-ext-sdk/page";
+import {
+  DockPoint,
+  SidebarSectionPoint,
+  ValueKindPoint,
+  ViewPoint,
+  provideValueKind,
+  provideView,
+} from "kb-ext-sdk/page";
 import { KITTY_MONEY_TYPE_ID, KittyGroupView, declaration } from "./kitty/schema.ts";
 import { GroupPage } from "./kitty/ui/GroupPage.tsx";
 import { KittyDock } from "./kitty/ui/KittyDock.tsx";
+import { KittySidebarSection } from "./kitty/ui/KittySidebarSection.tsx";
 import { MONEY_VALUE_SPEC, MoneySurface } from "./kitty/ui/MoneySurface.tsx";
 import { KittyDockIcon } from "./kitty/ui/icons.tsx";
 
@@ -28,6 +36,13 @@ export default definePlugin({
             Component: GroupPage,
           }),
         ),
+        ctx.contribute(SidebarSectionPoint, {
+          id: "section",
+          value: {
+            order: 50,
+            Component: KittySidebarSection,
+          },
+        }),
         ctx.contribute(DockPoint, {
           id: "kitty",
           value: {

@@ -1,5 +1,4 @@
 import type { NodeId } from "kb-ext-sdk";
-import { UNKNOWN_PAYER_QUESTION, UNKNOWN_SELF_MESSAGE } from "./identity.ts";
 import {
   computeEqualShares,
   computeWeightedShares,
@@ -160,6 +159,21 @@ function findMentionedMembers(
   return found;
 }
 
+export function matchExplicitPayer(
+  low: string,
+  members: readonly KittyMember[],
+  callerMemberId: NodeId | null = null,
+): { readonly payerId: NodeId; readonly matched: string } | null {
+  const aliases = memberAliases(members, callerMemberId);
+  const keys = [...aliases.keys()].filter((k) => k !== "my" && k !== "myself").sort((a, b) => b.length - a.length);
+  if (keys.length === 0) return null;
+  const pat = keys.map(escapeRegExp).join("|");
+  const norm = low.toLowerCase().replaceAll(/[’‘]/g, "'");
+  const pm = norm.match(new RegExp(`\\b(${pat})\\s+(?:paid|got|covered|bought|fronted|paying)\\b`, "i")) ?? norm.match(new RegExp(`\\bpaid\\s+by\\s+(${pat})\\b`, "i"));
+  const payerId = pm?.[1] ? aliases.get(pm[1].toLowerCase()) : undefined;
+  return payerId !== undefined && pm ? { payerId, matched: pm[0] } : null;
+}
+
 /**
  * Rules-first local expense parser.
  * Parses amounts, currency signs/codes, payer, participants, "except"/"for"/"with",
@@ -168,64 +182,19 @@ function findMentionedMembers(
 export function parseExpenseRules(rawText: string, ctx: ParseExpenseContext): RulesParseResult {
   const text = rawText.trim();
   const allMemberIds = ctx.members.map((m) => m.id);
-  if (allMemberIds.length === 0) {
-    return {
-      draft: null,
-      confident: false,
-      question: "Add at least one member to this group before logging expenses.",
-      doubtfulFields: ["members"],
-    };
-  }
-
+  if (allMemberIds.length === 0) return { draft: null, confident: false, question: "Add at least one member to this group before logging expenses.", doubtfulFields: ["members"] };
   const parsedAmount = extractAmountAndCurrency(text, ctx.baseCurrency);
-  if (parsedAmount === null) {
-    return {
-      draft: null,
-      confident: false,
-      question: "How much was it?",
-      doubtfulFields: ["amount"],
-    };
-  }
+  if (parsedAmount === null) return { draft: null, confident: false, question: "How much was it?", doubtfulFields: ["amount"] };
 
   const aliases = memberAliases(ctx.members, ctx.callerMemberId);
-  const nonSelfKeys = [...aliases.keys()]
-    .filter((k) => k !== "my" && k !== "myself")
-    .sort((a, b) => b.length - a.length);
+  const nonSelfKeys = [...aliases.keys()].filter((k) => k !== "my" && k !== "myself").sort((a, b) => b.length - a.length);
   const namePattern = nonSelfKeys.map(escapeRegExp).join("|");
-
   const low = text.toLowerCase().replaceAll(/[’‘]/g, "'");
-  let rest = low;
-  let payerId: NodeId | null = ctx.callerMemberId;
-  let payerExplicit = false;
-
-  if (namePattern.length > 0) {
-    const payerBeforeVerb = new RegExp(
-      `\\b(${namePattern})\\s+(?:paid|got|covered|bought|fronted|paying)\\b`,
-      "i",
-    );
-    const paidBy = new RegExp(`\\bpaid\\s+by\\s+(${namePattern})\\b`, "i");
-    const pm = low.match(payerBeforeVerb) ?? low.match(paidBy);
-    if (pm && pm[1] !== undefined) {
-      const id = aliases.get(pm[1].toLowerCase());
-      if (id !== undefined) {
-        payerId = id;
-        payerExplicit = true;
-        rest = low.replace(pm[0], " ");
-      }
-    }
-  }
-
-  if (payerId === null) {
-    return { draft: null, confident: false, question: UNKNOWN_PAYER_QUESTION, doubtfulFields: ["payer"] };
-  }
-  if (ctx.callerMemberId === null && /\b(?:me|myself)\b/i.test(rest)) {
-    return {
-      draft: null,
-      confident: false,
-      question: `${UNKNOWN_SELF_MESSAGE} Name who was in, or tap which one is you first.`,
-      doubtfulFields: ["shares"],
-    };
-  }
+  const explicitPayer = matchExplicitPayer(low, ctx.members, ctx.callerMemberId);
+  const payerId = explicitPayer?.payerId ?? ctx.callerMemberId;
+  const payerExplicit = explicitPayer !== null;
+  let rest = explicitPayer !== null ? low.replace(explicitPayer.matched, " ") : low;
+  if (payerId === null) return { draft: null, confident: false, question: null, doubtfulFields: ["payer"] };
 
   // Check for explicit weighted split like "2:1 Ana/Bo" or "60/40 Ana and Bo"
   let splitMode: SplitMode = "equal";

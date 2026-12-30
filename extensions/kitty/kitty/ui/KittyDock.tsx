@@ -5,6 +5,7 @@ import {
   useKittyAiAvailable,
   useKittyGroupData,
   useKittyGroups,
+  useKittyIdentityActions,
   useKittyUiFocus,
 } from "./hooks.ts";
 import { CloseIcon } from "./icons.tsx";
@@ -37,7 +38,8 @@ export function KittyDock({ onClose }: { readonly onClose: () => void }) {
     }
   }, [focus.groupId]);
 
-  const { group, members, expenses, refresh } = useKittyGroupData(activeGroupId);
+  const { group, members, expenses, showClaimLine, refresh } = useKittyGroupData(activeGroupId);
+  const { claiming, claim } = useKittyIdentityActions(group?.id, refresh, (text, act, go) => setToast({ text, act, go }));
 
   const scopedExpense = useMemo(
     () =>
@@ -160,6 +162,9 @@ export function KittyDock({ onClose }: { readonly onClose: () => void }) {
             aiAvailable={aiAvailable}
             onMutated={refresh}
             onToast={(text, act, go) => setToast({ text, act, go })}
+            showClaimLine={showClaimLine}
+            claiming={claiming}
+            onClaim={(id) => void claim(id)}
           />
         )}
       </div>

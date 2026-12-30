@@ -8,7 +8,6 @@ import {
   fromMinorUnits,
   toMinorUnits,
 } from "../money.ts";
-import { KITTY_REFUSAL_PREFIX } from "../guard.ts";
 import { UNKNOWN_SELF_MESSAGE } from "../identity.ts";
 import {
   KITTY_CATEGORIES,
@@ -31,8 +30,8 @@ import {
   type LedgerSortDir,
   type LedgerSortKey,
 } from "../search.ts";
-import { KittyChatPanel } from "./KittyChatPanel.tsx";
-import { setKittyUiFocus, useKittyAiAvailable, useKittyGroupData } from "./hooks.ts";
+import { ClaimLine, KittyChatPanel } from "./KittyChatPanel.tsx";
+import { setKittyUiFocus, useKittyAiAvailable, useKittyGroupData, useKittyIdentityActions } from "./hooks.ts";
 import {
   ChevronLeftIcon,
   CloseIcon,
@@ -107,7 +106,6 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
   const [inlineProposal, setInlineProposal] = useState<EditProposal | null>(null);
   const [addingMember, setAddingMember] = useState(false);
   const [newMemberName, setNewMemberName] = useState("");
-  const [claiming, setClaiming] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const desktopScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -344,25 +342,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
     );
   };
 
-  const runIdentityAction = async (id: string, input: Record<string, unknown>, onOk: (out: Record<string, unknown>) => void) => {
-    if (!group || claiming) return;
-    setClaiming(true);
-    try {
-      const r = await invokeAction(id, input);
-      refresh();
-      if (r.status === "succeeded") onOk((r.output ?? {}) as Record<string, unknown>);
-      else showToast(r.message.replace(KITTY_REFUSAL_PREFIX, "").trim() || r.message);
-    } finally {
-      setClaiming(false);
-    }
-  };
-  const handleUnclaim = () => runIdentityAction("ext.kitty.unclaim", { groupId: group!.id }, () => showToast("Link removed."));
-  const handleClaim = (memberId?: NodeId) =>
-    runIdentityAction(
-      "ext.kitty.claim",
-      memberId !== undefined ? { groupId: group!.id, memberId } : { groupId: group!.id },
-      (out) => showToast(`You’re ${typeof out["memberName"] === "string" ? out["memberName"] : "linked"} here.`, "Not me", () => { setToast(null); void handleUnclaim(); }),
-    );
+  const { claiming, claim: handleClaim, unclaim: handleUnclaim } = useKittyIdentityActions(group?.id, refresh, showToast);
 
   const handleAddMember = async () => {
     const trimmed = newMemberName.trim();
@@ -1922,30 +1902,6 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
       </span>
     );
 
-  const renderClaimLine = (isPhone: boolean) => !showClaimLine ? null : (
-    <div
-      role="region"
-      aria-label="Which one is you?"
-      style={{
-        display: "flex", flexWrap: isPhone ? "nowrap" : "wrap", alignItems: "center", gap: "6px",
-        padding: isPhone ? "8px 16px" : "8px 0",
-        borderTop: isPhone ? "none" : "1px solid var(--kitty-hairline)",
-        borderBottom: isPhone ? "1px solid var(--kitty-hairline)" : "none",
-        marginTop: isPhone ? 0 : "10px",
-      }}
-    >
-      <span style={{ fontSize: "var(--type-meta, 12px)", color: "var(--kitty-muted)", whiteSpace: "nowrap", flex: "none" }}>
-        Which one is you?
-      </span>
-      <div className="kitty-chip-row" style={{ flex: 1, minWidth: 0 }}>
-        {members.filter((m) => m.personId === null).map((m) => (
-          <button key={m.id} type="button" className="kitty-pill" disabled={claiming} onClick={() => void handleClaim(m.id)}>{m.name}</button>
-        ))}
-        <button type="button" className="kitty-pill" disabled={claiming} style={{ borderStyle: "dashed" }} onClick={() => void handleClaim()}>Someone new</button>
-      </div>
-    </div>
-  );
-
   const headline =
     myBalance > 0
       ? `You’re owed ${formatMinor(myBalance, baseCurrency)}`
@@ -2096,7 +2052,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
               )}
             </div>
 
-            {renderClaimLine(false)}
+            {showClaimLine && <ClaimLine members={members} claiming={claiming} onClaim={(id) => void handleClaim(id)} />}
 
             <div style={{ marginTop: "24px" }}>{renderBalancesAndSettle(false)}</div>
 
@@ -2202,7 +2158,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
           </nav>
         </header>
 
-        {renderClaimLine(true)}
+        {showClaimLine && <ClaimLine members={members} claiming={claiming} onClaim={(id) => void handleClaim(id)} variant="phone" />}
 
         <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
           {phoneTab === "chat" && (
@@ -2214,6 +2170,9 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
               onMutated={refresh}
               onToast={showToast}
               phoneMode
+              showClaimLine={showClaimLine}
+              claiming={claiming}
+              onClaim={isPage ? undefined : (id) => void handleClaim(id)}
             />
           )}
           {phoneTab === "ledger" && (

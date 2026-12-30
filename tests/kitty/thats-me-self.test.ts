@@ -1,13 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { parseAiDraftReply } from "../../extensions/kitty/kitty/ai.ts";
 import { KITTY_FIELDS, type KittyMember } from "../../extensions/kitty/kitty/model.ts";
-import { parseExpenseRules } from "../../extensions/kitty/kitty/parser.ts";
 import { mentionsUnresolvedSelf, parseSearchQuery } from "../../extensions/kitty/kitty/search.ts";
 import { ANA_LOGIN, openKittyStore, type KittyTestStore } from "./kb-harness.ts";
 
 const F = KITTY_FIELDS;
-const WHO_PAID_MSG = "Who paid? Name them, or tap which one is you first.";
-const UNKNOWN_SELF_MSG = "Kitty does not know which member is you yet.";
+const WHO_MSG = "Kitty does not know which member is you yet. Tap your name, or write who paid.";
 
 const MEMBERS: readonly KittyMember[] = [
   { id: "m.alex", name: "Alex", personId: null, payHandle: null },
@@ -17,16 +15,28 @@ const MEMBERS: readonly KittyMember[] = [
 describe("createdBy empty when unmatched & self-references without a member (real kb)", () => {
   let store: KittyTestStore;
   let localStore: KittyTestStore;
+  let aiCalls = 0;
 
   beforeAll(async () => {
     [store, localStore] = await Promise.all([
-      openKittyStore(),
+      openKittyStore({
+        cannedAi: () => {
+          aiCalls += 1;
+          return JSON.stringify({
+            description: "Dinner",
+            amount: 12,
+            currency: "EUR",
+            payer: "Alex",
+            shares: [{ member: "Alex", weight: 1 }],
+          });
+        },
+      }),
       openKittyStore({ local: true }),
     ]);
   });
 
   afterAll(async () => {
-    await Promise.all([store.stop(), localStore.stop()]);
+    await Promise.all([store?.stop(), localStore?.stop()]);
   });
 
   test("add and settle without a matched member leave createdBy empty (both Tailscale and local kb)", async () => {
@@ -62,50 +72,55 @@ describe("createdBy empty when unmatched & self-references without a member (rea
     }
   });
 
-  test("unlinked person: named payer drafts; 'I paid' and unnamed payer ask with no draft, also after a vague clarification", async () => {
-    // 1. Named payer works as now
+  test("unlinked person: canned AI is never called for self/unnamed/receipt drafts; named payer drafts; after claiming, self draft splits everybody", async () => {
+    aiCalls = 0;
+
+    // Unlinked: all four return kind "who" with one sentence, no draft, and ZERO AI calls
+    for (const input of [
+      { groupId: "g.stuff", text: "I paid 12 for dinner" },
+      { groupId: "g.stuff", text: "12 for dinner" },
+      { groupId: "g.stuff", text: "Sam paid 12 for dinner split with me" },
+      { groupId: "g.stuff", receiptAsset: "assets/receipt.jpg", via: "scan" },
+    ]) {
+      const res = await store.call(ANA_LOGIN, "ext.kitty.draft", input);
+      expect(res.status).toBe("succeeded");
+      const out = res.output as { kind: string; message?: string; draft?: unknown; aiAvailable?: boolean };
+      expect(out.aiAvailable).toBe(true);
+      expect(out.kind).toBe("who");
+      expect(out.message).toBe(WHO_MSG);
+      expect(out.draft).toBeUndefined();
+    }
+    expect(aiCalls).toBe(0);
+
+    // Named payer without self-words drafts Sam cleanly without calling AI
     const named = await store.call(ANA_LOGIN, "ext.kitty.draft", {
       groupId: "g.stuff",
-      text: "Alex paid 30 for lunch",
+      text: "Sam paid 12 for dinner",
     });
     expect(named.status).toBe("succeeded");
-    expect((named.output as { kind: string; draft?: { payerId: string } }).kind).toBe("draft");
-    expect((named.output as { draft?: { payerId: string } }).draft?.payerId).toBe("m.alex");
+    const namedOut = named.output as { kind: string; draft?: { payerId: string; shares: { memberId: string }[] } };
+    expect(namedOut.kind).toBe("draft");
+    expect(namedOut.draft?.payerId).toBe("m.sam");
+    expect(aiCalls).toBe(0);
 
-    // 2. "I paid 12 for dinner" and "12 for dinner" ask without guessing a payer
-    for (const text of ["I paid 12 for dinner", "12 for dinner"]) {
-      const res = await store.call(ANA_LOGIN, "ext.kitty.draft", { groupId: "g.stuff", text });
-      expect(res.status).toBe("succeeded");
-      const out = res.output as { kind: string; question?: string; partialDraft?: unknown };
-      expect(out.kind).toBe("question");
-      expect(out.question).toBe(WHO_PAID_MSG);
-      expect(out.partialDraft).toBeNull();
-
-      // Clarification that still names nobody -> same sentence, no draft
-      const followUp = await store.call(ANA_LOGIN, "ext.kitty.draft", {
-        groupId: "g.stuff",
-        text,
-        clarification: "still me",
-      });
-      expect(followUp.status).toBe("succeeded");
-      const fOut = followUp.output as { kind: string; question?: string; partialDraft?: unknown };
-      expect(fOut.kind).toBe("question");
-      expect(fOut.question).toBe(WHO_PAID_MSG);
-      expect(fOut.partialDraft).toBeNull();
-    }
-
-    // Clarification that DOES name a payer -> drafts with that payer
-    const clarified = await store.call(ANA_LOGIN, "ext.kitty.draft", {
+    // After claiming m.alex, "I paid 12 for dinner" drafts with Alex as payer and split of everybody
+    expect((await store.call(ANA_LOGIN, "ext.kitty.claim", { groupId: "g.stuff", memberId: "m.alex" })).status).toBe("succeeded");
+    const afterClaim = await store.call(ANA_LOGIN, "ext.kitty.draft", {
       groupId: "g.stuff",
       text: "I paid 12 for dinner",
-      clarification: "Sam",
     });
-    expect(clarified.status).toBe("succeeded");
-    expect((clarified.output as { kind: string; draft?: { payerId: string } }).kind).toBe("draft");
-    expect((clarified.output as { draft?: { payerId: string } }).draft?.payerId).toBe("m.sam");
+    expect(afterClaim.status).toBe("succeeded");
+    const claimedOut = afterClaim.output as { kind: string; draft?: { payerId: string; shares: { memberId: string }[] } };
+    expect(claimedOut.kind).toBe("draft");
+    expect(claimedOut.draft?.payerId).toBe("m.alex");
+    expect(claimedOut.draft?.shares.map((s) => s.memberId)).toEqual(["m.alex", "m.sam"]);
+    expect(aiCalls).toBe(0);
+
+    // Unclaim for subsequent tests
+    expect((await store.call(ANA_LOGIN, "ext.kitty.unclaim", { groupId: "g.stuff" })).status).toBe("succeeded");
   });
 
-  test("unlinked person: AI reply with payer 'me' or missing payer asks with no draft; shares never guess a member", () => {
+  test("unlinked person: AI reply with payer 'me', empty payer, or 'me' in shares produces no draft and signals who", () => {
     for (const payer of ["me", ""]) {
       const parsed = parseAiDraftReply(
         JSON.stringify({ description: "Dinner", amount: 12, currency: "EUR", payer, shares: [] }),
@@ -122,19 +137,8 @@ describe("createdBy empty when unmatched & self-references without a member (rea
         },
       );
       expect(parsed.draft).toBeNull();
-      expect(parsed.question).toBe(WHO_PAID_MSG);
+      expect((parsed as { needsWho?: boolean }).needsWho).toBe(true);
     }
-
-    // Shares with "split with me" (parser and AI) must not guess a member
-    const splitRules = parseExpenseRules("Alex paid 20 for lunch split with me", {
-      groupId: "g.stuff",
-      members: MEMBERS,
-      baseCurrency: "EUR",
-      callerMemberId: null,
-      today: "2026-12-30",
-    });
-    expect(splitRules.draft).toBeNull();
-    expect(splitRules.question).toContain("which one is you");
 
     const splitAi = parseAiDraftReply(
       JSON.stringify({
@@ -157,10 +161,10 @@ describe("createdBy empty when unmatched & self-references without a member (rea
       },
     );
     expect(splitAi.draft).toBeNull();
-    expect(splitAi.question).toContain(UNKNOWN_SELF_MSG);
+    expect((splitAi as { needsWho?: boolean }).needsWho).toBe(true);
   });
 
-  test("unlinked person: 'Involves me' and 'What is my share?' say Kitty does not know which member is you yet", async () => {
+  test("unlinked person: self questions, self edits, non-self 'you' questions, and search hint", async () => {
     // Search: "Involves me" does not match m.alex and flags unresolved self
     const chips = parseSearchQuery("involves me", {
       members: MEMBERS,
@@ -172,7 +176,6 @@ describe("createdBy empty when unmatched & self-references without a member (rea
     expect(mentionsUnresolvedSelf("involves me", null)).toBe(true);
     expect(mentionsUnresolvedSelf("involves me", "m.alex")).toBe(false);
 
-    // Ask: "What is my share?" (scoped to an expense AND unscoped) never says "You are not in this split."
     const added = await store.call(ANA_LOGIN, "ext.kitty.add", {
       groupId: "g.stuff",
       description: "Coffee",
@@ -185,21 +188,47 @@ describe("createdBy empty when unmatched & self-references without a member (rea
     });
     const expId = (added.output as { expenseId: string }).expenseId;
 
-    const askScoped = await store.call(ANA_LOGIN, "ext.kitty.ask", {
+    aiCalls = 0;
+
+    // Self ledger questions (scoped & unscoped) -> kind "who", same sentence, no AI call
+    for (const q of [
+      { groupId: "g.stuff", expenseId: expId, question: "What is my share?" },
+      { groupId: "g.stuff", question: "What is my share?" },
+      { groupId: "g.stuff", question: "How much do I owe?" },
+    ]) {
+      const res = await store.call(ANA_LOGIN, "ext.kitty.ask", q);
+      expect(res.status).toBe("succeeded");
+      const out = res.output as { kind?: string; answer: string };
+      expect(out.kind).toBe("who");
+      expect(out.answer).toBe(WHO_MSG);
+    }
+
+    // "you" does NOT count in askEffect: "Can you show the balances?" is a normal question
+    const normalAsk = await store.call(ANA_LOGIN, "ext.kitty.ask", {
+      groupId: "g.stuff",
+      question: "Can you show the balances?",
+    });
+    expect(normalAsk.status).toBe("succeeded");
+    expect((normalAsk.output as { queryKind: string }).queryKind).toBe("balances");
+
+    // Edit instruction with self word ("I paid") -> kind "who", same sentence
+    const selfEdit = await store.call(ANA_LOGIN, "ext.kitty.draft", {
       groupId: "g.stuff",
       expenseId: expId,
-      question: "What is my share?",
+      text: "I paid",
     });
-    expect(askScoped.status).toBe("succeeded");
-    const scopedAns = (askScoped.output as { answer: string }).answer;
-    expect(scopedAns).toContain(UNKNOWN_SELF_MSG);
-    expect(scopedAns).not.toContain("You are not in this split.");
+    expect(selfEdit.status).toBe("succeeded");
+    expect((selfEdit.output as { kind: string; message?: string }).kind).toBe("who");
+    expect((selfEdit.output as { message?: string }).message).toBe(WHO_MSG);
 
-    const askGroup = await store.call(ANA_LOGIN, "ext.kitty.ask", {
+    // Edit instruction with "you" ("Can you make it 20") -> normal edit proposal
+    const youEdit = await store.call(ANA_LOGIN, "ext.kitty.draft", {
       groupId: "g.stuff",
-      question: "What is my share?",
+      expenseId: expId,
+      text: "Can you make it 20",
     });
-    expect(askGroup.status).toBe("succeeded");
-    expect((askGroup.output as { answer: string }).answer).toContain(UNKNOWN_SELF_MSG);
+    expect(youEdit.status).toBe("succeeded");
+    expect((youEdit.output as { kind: string }).kind).toBe("edit-proposal");
+    expect(aiCalls).toBe(0);
   });
 });

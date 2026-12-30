@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { KITTY_REFUSAL_PREFIX } from "../../extensions/kitty/kitty/guard.ts";
 import { KITTY_FIELDS, KITTY_TAGS } from "../../extensions/kitty/kitty/model.ts";
 import {
   ANA_ID,
@@ -38,14 +39,12 @@ describe("Kitty link recovery: undo/redo, Trash, putBack, and backups (real kb)"
   });
 
   test("undo and redo of claim and of Not me work via field updates by the linked person", async () => {
-    // Claim -> undo (unsetProps) -> redo (setProps)
     expect((await store.call(ANA_LOGIN, "ext.kitty.claim", { groupId: "g.stuff", memberId: "m.alex" })).status).toBe("succeeded");
     expect((await store.call(ANA_LOGIN, "node.update", { id: "m.alex", unsetProps: [{ field: F.personId }] })).status).toBe("succeeded");
     expect(
       (await store.call(ANA_LOGIN, "node.update", { id: "m.alex", setProps: [{ field: F.personId, value: { t: "str", v: ANA_ID } }] })).status,
     ).toBe("succeeded");
 
-    // Not me (unclaim) -> undo (setProps) -> redo (unsetProps)
     expect((await store.call(ANA_LOGIN, "ext.kitty.unclaim", { groupId: "g.stuff" })).status).toBe("succeeded");
     expect(
       (await store.call(ANA_LOGIN, "node.update", { id: "m.alex", setProps: [{ field: F.personId, value: { t: "str", v: ANA_ID } }] })).status,
@@ -53,8 +52,7 @@ describe("Kitty link recovery: undo/redo, Trash, putBack, and backups (real kb)"
     expect((await store.call(ANA_LOGIN, "node.update", { id: "m.alex", unsetProps: [{ field: F.personId }] })).status).toBe("succeeded");
   });
 
-  test("delete and putBack with Trash off work by the person and by someone else, plus multi-row batch undo and batch tamper refusal", async () => {
-    // Ensure Trash is off
+  test("delete and putBack with Trash off work for humans (single and batched), refuse tampered batches, and refuse agents/scripts", async () => {
     expect(
       (await store.call(ANA_LOGIN, "node.update", {
         id: "sys.extension.core",
@@ -63,22 +61,58 @@ describe("Kitty link recovery: undo/redo, Trash, putBack, and backups (real kb)"
       })).status,
     ).toBe("succeeded");
 
-    // Ana claims m.alex; capture wire snapshot before delete
     expect((await store.call(ANA_LOGIN, "ext.kitty.claim", { groupId: "g.stuff", memberId: "m.alex" })).status).toBe("succeeded");
     const snapRes = await store.call(ANA_LOGIN, "node.get", { id: "m.alex", depth: 0 });
     const alexWire = toWireNode((snapRes.output as { node: Record<string, unknown> }).node);
 
-    // 1. Delete and putBack by Ana (linked person)
+    // 1. Delete and putBack by Ana (linked human)
     expect((await store.call(ANA_LOGIN, "node.delete", { id: "m.alex" })).status).toBe("succeeded");
     expect((await store.call(ANA_LOGIN, "node.putBack", { nodes: [alexWire], parent: null })).status).toBe("succeeded");
 
-    // 2. Delete and putBack by Bo (someone else)
+    // 2. Delete and putBack by Bo (another human)
     expect((await store.call(BO_LOGIN, "node.delete", { id: "m.alex" })).status).toBe("succeeded");
     expect((await store.call(BO_LOGIN, "node.putBack", { nodes: [alexWire], parent: null })).status).toBe("succeeded");
     const who = await store.call(ANA_LOGIN, "ext.kitty.whoami", { groupId: "g.stuff" });
     expect((who.output as { member: { id: string } | null }).member?.id).toBe("m.alex");
 
-    // 3. Multi-row delete by Bo with Trash off, undone as one node.batch (putBack + sibling + group ref update)
+    // 3. Agent (and script) cannot use node.putBack (top-level or batched) to restore a link
+    // First prove an agent CAN put back an unlinked node, so Kitty's guard is what blocks the linked one.
+    expect((await store.call(BO_LOGIN, "node.add", { id: "n.plain", text: "Plain", parent: null })).status).toBe("succeeded");
+    const plainWire = toWireNode(((await store.call(BO_LOGIN, "node.get", { id: "n.plain", depth: 0 })).output as { node: Record<string, unknown> }).node);
+    expect((await store.call(BO_LOGIN, "node.delete", { id: "n.plain" })).status).toBe("succeeded");
+    expect((await store.call(ANA_LOGIN, "node.putBack", { nodes: [plainWire], parent: null }, { caller: "program" })).status).toBe("succeeded");
+
+    expect((await store.call(BO_LOGIN, "node.delete", { id: "m.alex" })).status).toBe("succeeded");
+    const agentPutBack = await store.call(ANA_LOGIN, "node.putBack", { nodes: [alexWire], parent: null }, { caller: "program" });
+    expect(agentPutBack.status).toBe("failed");
+    expect(agentPutBack.message).toContain(KITTY_REFUSAL_PREFIX);
+
+    const agentBatchPutBack = await store.call(
+      ANA_LOGIN,
+      "node.batch",
+      { calls: [{ action: "node.putBack", input: { nodes: [alexWire], parent: null } }] },
+      { caller: "program" },
+    );
+    expect(agentBatchPutBack.status).toBe("failed");
+    expect(agentBatchPutBack.message).toContain(KITTY_REFUSAL_PREFIX);
+
+    const agentHttpPutBack = await store.call(ANA_LOGIN, "node.putBack", { nodes: [alexWire], parent: null }, { asPage: false });
+    expect(agentHttpPutBack.status).toBe("failed");
+    expect(agentHttpPutBack.message).toContain(KITTY_REFUSAL_PREFIX);
+
+    // Script is also refused on node.putBack (blocked by kb's script reach guard, and Kitty's human-only rule)
+    const scriptPutBack = await store.call(
+      ANA_LOGIN,
+      "node.putBack",
+      { nodes: [alexWire], parent: null },
+      { script: { subject: null, grant: { reads: "graph", actions: ["node.putBack"] } }, approved: true },
+    );
+    expect(scriptPutBack.status).toBe("failed");
+
+    // Human restores m.alex cleanly
+    expect((await store.call(BO_LOGIN, "node.putBack", { nodes: [alexWire], parent: null })).status).toBe("succeeded");
+
+    // 4. Multi-row delete by Bo with Trash off, undone as one node.batch (putBack + sibling + group ref update)
     expect((await store.call(BO_LOGIN, "node.add", { id: "n.note", text: "Note", parent: null })).status).toBe("succeeded");
     const noteWire = toWireNode(((await store.call(BO_LOGIN, "node.get", { id: "n.note", depth: 0 })).output as { node: Record<string, unknown> }).node);
     expect(
@@ -100,7 +134,7 @@ describe("Kitty link recovery: undo/redo, Trash, putBack, and backups (real kb)"
     });
     expect(undoMulti.status).toBe("succeeded");
 
-    // 4. Batch with a putBack PLUS a node.update putting Ana's link on a live member (m.sam) -> REFUSED!
+    // 5. Batch with a putBack PLUS a node.update putting Ana's link on a live member (m.sam) -> REFUSED!
     expect((await store.call(BO_LOGIN, "node.delete", { id: "n.note" })).status).toBe("succeeded");
     const smuggled = await store.call(BO_LOGIN, "node.batch", {
       calls: [
@@ -110,7 +144,6 @@ describe("Kitty link recovery: undo/redo, Trash, putBack, and backups (real kb)"
     });
     expect(smuggled.status).toBe("failed");
 
-    // Clean up Ana's link
     expect((await store.call(ANA_LOGIN, "ext.kitty.unclaim", { groupId: "g.stuff" })).status).toBe("succeeded");
   });
 
@@ -126,13 +159,11 @@ describe("Kitty link recovery: undo/redo, Trash, putBack, and backups (real kb)"
     expect((await store.call(ANA_LOGIN, "node.add", { id: "m.trashable", text: "Trashable", parent: null, tags: [T.member] })).status).toBe("succeeded");
     expect((await store.call(ANA_LOGIN, "node.update", { id: "m.trashable", setProps: [{ field: F.personId, value: { t: "str", v: ANA_ID } }] })).status).toBe("succeeded");
 
-    // Bo deletes to Trash, then restores -> succeeds with Ana's link intact
     expect((await store.call(BO_LOGIN, "node.delete", { id: "m.trashable" })).status).toBe("succeeded");
     expect((await store.call(BO_LOGIN, "node.restore", { id: "m.trashable" })).status).toBe("succeeded");
     const afterRestore = await store.call(BO_LOGIN, "node.get", { id: "m.trashable", depth: 0 });
     expect(((afterRestore.output as { node: { props: Record<string, { v: string }[]> } }).node.props[F.personId] ?? [])[0]?.v).toBe(ANA_ID);
 
-    // Bo deletes to Trash again, then empties Trash (trash.list + node.purge) -> succeeds
     expect((await store.call(BO_LOGIN, "node.delete", { id: "m.trashable" })).status).toBe("succeeded");
     const listed = await store.call(BO_LOGIN, "trash.list", { ids: ["m.trashable"] });
     expect(listed.status).toBe("succeeded");
@@ -147,11 +178,9 @@ describe("Kitty link recovery: undo/redo, Trash, putBack, and backups (real kb)"
     expect(backed.status).toBe("succeeded");
     const backupId = (backed.output as { backup: { id: string } }).backup.id;
 
-    // Ana unclaims, Bo claims Alex instead
     expect((await store.call(ANA_LOGIN, "ext.kitty.unclaim", { groupId: "g.stuff" })).status).toBe("succeeded");
     expect((await store.call(BO_LOGIN, "ext.kitty.claim", { groupId: "g.stuff", memberId: "m.alex" })).status).toBe("succeeded");
 
-    // Bo restores Ana's backup -> succeeds and restores Ana's link (replacing Bo's)
     const restored = await store.call(BO_LOGIN, "store.restore", { backup: backupId });
     expect(restored.status).toBe("succeeded");
     const who = await store.call(ANA_LOGIN, "ext.kitty.whoami", { groupId: "g.stuff" });

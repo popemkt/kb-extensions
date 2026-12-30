@@ -34,11 +34,12 @@ import { kittyCommitRefusal } from "./kitty/guard.ts";
 import {
   CLAIM_CALLERS,
   NO_IDENTITY_MESSAGE,
-  UNKNOWN_SELF_MESSAGE,
+  WHO_MESSAGE,
   callerMemberIdFor,
   displayPersonId,
   isKnownPerson,
   matchMemberForPerson,
+  mentionsSelf,
 } from "./kitty/identity.ts";
 import {
   boolPropOf,
@@ -63,6 +64,7 @@ import {
 } from "./kitty/money.ts";
 import {
   applyClarificationToDraft,
+  matchExplicitPayer,
   parseEditProposalRules,
   parseExpenseRules,
 } from "./kitty/parser.ts";
@@ -471,6 +473,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   const aiSetting = yield* readAiSetting();
   const aiAvailable = agentOnHost && aiSetting;
   const fxFetchEnabled = yield* readFxFetchSetting();
+  const whoReply = (aiUsed = false) => ({ kind: "who" as const, message: WHO_MESSAGE, aiUsed, aiAvailable });
 
   // 1. Scoped edit proposal on an existing expense
   if (input.expenseId !== undefined) {
@@ -479,9 +482,8 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
       return yield* Effect.fail(coded("not_found", `Expense ${input.expenseId} not found in group ${group.id}`));
     }
     const text = input.text?.trim() ?? "";
-    if (!text) {
-      return yield* Effect.fail(coded("invalid_input", "Provide an edit instruction in text"));
-    }
+    if (!text) return yield* Effect.fail(coded("invalid_input", "Provide an edit instruction in text"));
+    if (callerMemberId === null && mentionsSelf(text, false)) return whoReply();
     const proposal = parseEditProposalRules(text, target, members, group.currency, callerMemberId);
     if (proposal !== null) {
       return {
@@ -560,7 +562,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
     return { kind: "draft" as const, draft, aiUsed: false, aiAvailable };
   }
 
-  // 3. Re-parsing with a single clarification answer
+  // 3. Re-parsing with a single clarification answer (never asks a second question)
   if (input.clarification !== undefined && input.previousDraft !== undefined && typeof input.previousDraft === "object" && input.previousDraft !== null) {
     const prev = input.previousDraft as ExpenseDraft;
     const updated = applyClarificationToDraft(prev, input.clarification, {
@@ -578,11 +580,11 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
 
   const via: ExpenseVia = input.via ?? (input.receiptAsset ? "scan" : "chat");
   const hasPhoto = typeof input.receiptAsset === "string" && input.receiptAsset.length > 0;
-  const clar = input.clarification?.trim() ?? "";
-  const matchedClar = clar ? members.find((m) => m.name.trim().toLowerCase() === clar.toLowerCase()) : undefined;
-  const rawText = matchedClar
-    ? `${matchedClar.name} paid ${input.text ?? ""}`.trim()
-    : [input.text?.trim() ?? "", clar].filter(Boolean).join(" ").trim();
+  const rawText = input.text?.trim() ?? "";
+  const hasReceiptText = Boolean(input.receiptText?.trim());
+  if (callerMemberId === null && (hasPhoto || rawText.length > 0 || hasReceiptText) && (mentionsSelf(rawText, true) || matchExplicitPayer(rawText, members) === null)) {
+    return whoReply();
+  }
 
   // 4. Rules first for typed text (when no receipt photo is attached)
   if (!hasPhoto && rawText.length > 0) {
@@ -630,7 +632,8 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
           rememberedRates: rates,
           allowQuestion: input.clarification === undefined,
         });
-        if (parsed.question !== null && (input.clarification === undefined || parsed.draft === null)) {
+        if (parsed.needsWho) return whoReply(true);
+        if (parsed.question !== null && input.clarification === undefined) {
           return { kind: "question" as const, question: parsed.question, partialDraft: parsed.draft, aiUsed: true, aiAvailable };
         }
         if (parsed.draft !== null) {
@@ -641,7 +644,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
     }
 
     // Fall back to rules question or best guess when AI is off or couldn't parse
-    if (ruled.question !== null && (input.clarification === undefined || ruled.draft === null)) {
+    if (ruled.question !== null && input.clarification === undefined) {
       return { kind: "question" as const, question: ruled.question, partialDraft: ruled.draft, aiUsed: false, aiAvailable };
     }
     if (ruled.draft !== null) {
@@ -658,7 +661,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   }
 
   // 5. Receipt scan (photo and/or receiptText)
-  if (hasPhoto || (input.receiptText && input.receiptText.trim().length > 0)) {
+  if (hasPhoto || hasReceiptText) {
     if (aiAvailable) {
       const prompt = buildDraftPrompt({
         members,
@@ -687,14 +690,9 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
           rememberedRates: rates,
           allowQuestion: input.clarification === undefined,
         });
+        if (parsed.needsWho) return whoReply(true);
         if (parsed.question !== null && input.clarification === undefined) {
-          return {
-            kind: "question" as const,
-            question: parsed.question,
-            partialDraft: parsed.draft,
-            aiUsed: true,
-            aiAvailable,
-          };
+          return { kind: "question" as const, question: parsed.question, partialDraft: parsed.draft, aiUsed: true, aiAvailable };
         }
         if (parsed.draft !== null) {
           const enriched = yield* enrichDraftFx(parsed.draft, rates, fxFetchEnabled);
@@ -1175,6 +1173,10 @@ const askEffect = Effect.fn("ext.kitty.ask")(function* (input: {
   const aiAvailable = agentOnHost && aiSetting;
   const fxFetchEnabled = yield* readFxFetchSetting();
 
+  if (callerMemberId === null && mentionsSelf(input.question, false)) {
+    return { kind: "who" as const, answer: WHO_MESSAGE, queryKind: "who" as const, data: null, references: [], aiUsed: false, aiAvailable };
+  }
+
   let aiUsed = false;
   let spec = pickAskQueryByRules(input.question, members, scopedExpense?.id ?? null);
 
@@ -1200,17 +1202,12 @@ const askEffect = Effect.fn("ext.kitty.ask")(function* (input: {
   );
   const plan = computeSettleUpPlan(balances);
 
-  if (spec.kind === "self_summary") {
-    if (callerMemberId === null) return { answer: UNKNOWN_SELF_MESSAGE, queryKind: spec.kind, data: null, references: [], aiUsed, aiAvailable };
-    spec = { kind: "member_summary", memberId: callerMemberId };
-  }
-
   if (spec.kind === "expense_share" && scopedExpense !== null) {
     const myShare = callerMemberId !== null ? (scopedExpense.shares.find((s) => s.memberId === callerMemberId)?.amount ?? 0) : 0;
     const splitNames = scopedExpense.shares.map((s) => `${nameOf(s.memberId)} (${formatMinor(s.amount, cur)})`).join(", ");
     const answer =
-      `${scopedExpense.description}: ${formatMinor(scopedExpense.amount, cur)} paid by ${nameOf(scopedExpense.payerId)}, split ${splitNames}. ` +
-      (callerMemberId === null ? UNKNOWN_SELF_MESSAGE : myShare > 0 ? `Your share is ${formatMinor(myShare, cur)}.` : "You are not in this split.") +
+      `${scopedExpense.description}: ${formatMinor(scopedExpense.amount, cur)} paid by ${nameOf(scopedExpense.payerId)}, split ${splitNames}.` +
+      (callerMemberId === null ? "" : myShare > 0 ? ` Your share is ${formatMinor(myShare, cur)}.` : " You are not in this split.") +
       (scopedExpense.voided ? " It is voided, so it does not count toward balances." : "");
     return {
       answer,
@@ -1379,8 +1376,7 @@ const unclaimEffect = Effect.fn("ext.kitty.unclaim")(function* (input: { readonl
   const { group, members } = yield* loadGroupMembers(input.groupId);
   const mine = members.filter((m) => m.personId === person.id);
   if (mine.length === 0) return yield* Effect.fail(coded("conflict", `You are not linked to any member in ${group.name}.`));
-  if (mine.length === 1) yield* writeOrFail("node.update", { id: mine[0]!.id, unsetProps: [{ field: KITTY_FIELDS.personId }] });
-  else yield* writeOrFail("node.batch", { calls: mine.map((m) => ({ action: "node.update", input: { id: m.id, unsetProps: [{ field: KITTY_FIELDS.personId }] } })) });
+  yield* writeOrFail("node.batch", { calls: mine.map((m) => ({ action: "node.update", input: { id: m.id, unsetProps: [{ field: KITTY_FIELDS.personId }] } })) });
   return { groupId: group.id, memberIds: mine.map((m) => m.id), unclaimed: true };
 });
 

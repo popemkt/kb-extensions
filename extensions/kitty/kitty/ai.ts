@@ -1,5 +1,4 @@
 import type { NodeId } from "kb-ext-sdk";
-import { UNKNOWN_PAYER_QUESTION, UNKNOWN_SELF_MESSAGE } from "./identity.ts";
 import { computeWeightedShares, convertMinorUnits, toMinorUnits } from "./money.ts";
 import {
   KITTY_CATEGORIES,
@@ -121,7 +120,7 @@ export function parseAiDraftReply(
     readonly rememberedRates: Readonly<Record<string, { readonly rate: number; readonly date: string }>>;
     readonly allowQuestion: boolean;
   },
-): { readonly draft: ExpenseDraft | null; readonly question: string | null } {
+): { readonly draft: ExpenseDraft | null; readonly question: string | null; readonly needsWho?: true } {
   const obj = extractJsonObject(replyText);
   if (obj === null) return { draft: null, question: null };
 
@@ -150,11 +149,8 @@ export function parseAiDraftReply(
   const origAmount = toMinorUnits(rawAmt, origCurrency);
   const amount = isForeign ? convertMinorUnits(origAmount, origCurrency, baseCurrency, fxRate) : origAmount;
 
-  const payerId =
-    resolveMemberByName(obj["payer"], args.members, args.callerMemberId) ??
-    args.callerMemberId ??
-    undefined;
-  if (payerId === undefined) return { draft: null, question: UNKNOWN_PAYER_QUESTION };
+  const payerId = resolveMemberByName(obj["payer"], args.members, args.callerMemberId) ?? args.callerMemberId;
+  if (payerId === null) return { draft: null, question: null, needsWho: true };
 
   const rawShares = Array.isArray(obj["shares"]) ? obj["shares"] : [];
   const parsedWeights: { memberId: NodeId; weight: number }[] = [];
@@ -163,7 +159,7 @@ export function parseAiDraftReply(
     if (typeof item !== "object" || item === null) continue;
     const rec = item as Record<string, unknown>;
     if (args.callerMemberId === null && isSelfWord(rec["member"])) {
-      return { draft: null, question: UNKNOWN_SELF_MESSAGE };
+      return { draft: null, question: null, needsWho: true };
     }
     const memberId = resolveMemberByName(rec["member"], args.members, args.callerMemberId);
     const w = typeof rec["weight"] === "number" && rec["weight"] > 0 ? rec["weight"] : 1;
@@ -248,7 +244,6 @@ export type AskQuerySpec =
   | { readonly kind: "balances" }
   | { readonly kind: "category_total"; readonly category: ExpenseCategory }
   | { readonly kind: "member_summary"; readonly memberId: NodeId }
-  | { readonly kind: "self_summary" }
   | { readonly kind: "expense_share"; readonly expenseId: NodeId }
   | { readonly kind: "group_summary" };
 
@@ -264,9 +259,6 @@ export function pickAskQueryByRules(
   const low = question.toLowerCase();
   if (scopedExpenseId !== null && /\b(this|it|my share|i owe|split)\b/.test(low)) {
     return { kind: "expense_share", expenseId: scopedExpenseId };
-  }
-  if (/\b(my share|involves me|involving me|do i owe|am i owed|my balance)\b/.test(low)) {
-    return { kind: "self_summary" };
   }
   if (/\b(owe|owes|settle|square|even|pay back|transfers?)\b/.test(low)) {
     return { kind: "settle_plan" };

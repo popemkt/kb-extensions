@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { NodeId, Person, PropValue } from "kb-ext-sdk";
 import { invokeAction, useActionAvailable, useNode, useQuery } from "kb-ext-sdk/page";
+import { KITTY_REFUSAL_PREFIX } from "../guard.ts";
 import { callerMemberIdFor, isKnownPerson } from "../identity.ts";
 import {
   decodeExpense,
@@ -222,6 +223,27 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
   }, [groupId, liveKey]);
 
   return { ...state, refresh };
+}
+
+export function useKittyIdentityActions(groupId: NodeId | null | undefined, refresh: () => void, onToast?: (text: string, act?: string, go?: () => void) => void) {
+  const [claiming, setClaiming] = useState(false);
+  const run = async (id: string, input: Record<string, unknown>, onOk: (out: Record<string, unknown>) => void) => {
+    if (!groupId || claiming) return;
+    setClaiming(true);
+    try {
+      const r = await invokeAction(id, input);
+      refresh();
+      if (r.status === "succeeded") onOk((r.output ?? {}) as Record<string, unknown>);
+      else onToast?.(r.message.replace(KITTY_REFUSAL_PREFIX, "").trim() || r.message);
+    } finally { setClaiming(false); }
+  };
+  const unclaim = () => run("ext.kitty.unclaim", { groupId }, (out) => {
+    const ids = Array.isArray(out["memberIds"]) ? out["memberIds"].filter((x): x is NodeId => typeof x === "string") : [];
+    onToast?.("Link removed.", ids.length === 1 ? "Undo" : undefined, ids.length === 1 ? () => void claim(ids[0]) : undefined);
+  });
+  const claim = (memberId?: NodeId) => run("ext.kitty.claim", memberId !== undefined ? { groupId, memberId } : { groupId }, (out) =>
+    onToast?.(`You’re ${typeof out["memberName"] === "string" ? out["memberName"] : "linked"} here.`, "Not me", () => void unclaim()));
+  return { claiming, claim, unclaim };
 }
 
 export function useKittyAiAvailable(): boolean | null {

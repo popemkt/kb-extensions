@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { NodeId } from "kb-ext-sdk";
 import { invokeAction } from "kb-ext-sdk/page";
+import { WHO_MESSAGE } from "../identity.ts";
 import {
   computeWeightedShares,
   convertMinorUnits,
@@ -26,7 +27,33 @@ interface FeedMessage {
   readonly kind: "user" | "agent" | "note" | "tool";
   readonly text: string;
   readonly scope?: string;
+  readonly who?: true;
 }
+
+export function ClaimLine({ members, claiming, onClaim, variant = "desktop" }: {
+  readonly members: readonly KittyMember[];
+  readonly claiming: boolean;
+  readonly onClaim: (memberId?: NodeId) => void;
+  readonly variant?: "desktop" | "phone" | "chat";
+}) {
+  const isPhone = variant === "phone";
+  return (
+    <div role="region" aria-label="Which one is you?" style={{
+      display: "flex", flexWrap: isPhone ? "nowrap" : "wrap", alignItems: "center", gap: "6px",
+      padding: isPhone ? "8px 16px" : variant === "chat" ? "6px 0 0" : "8px 0",
+      borderTop: variant === "desktop" ? "1px solid var(--kitty-hairline)" : "none",
+      borderBottom: isPhone ? "1px solid var(--kitty-hairline)" : "none", marginTop: variant === "desktop" ? "10px" : 0,
+    }}>
+      {variant !== "chat" && <span style={{ fontSize: "var(--type-meta, 12px)", color: "var(--kitty-muted)", whiteSpace: "nowrap", flex: "none" }}>Which one is you?</span>}
+      <div className="kitty-chip-row" style={{ flex: 1, minWidth: 0 }}>
+        {members.filter((m) => m.personId === null).map((m) => <button key={m.id} type="button" className="kitty-pill" disabled={claiming} onClick={() => onClaim(m.id)}>{m.name}</button>)}
+        <button type="button" className="kitty-pill" disabled={claiming} style={{ borderStyle: "dashed" }} onClick={() => onClaim()}>Someone new</button>
+      </div>
+    </div>
+  );
+}
+
+type DraftOut = { readonly kind?: string; readonly draft?: ExpenseDraft; readonly question?: string; readonly message?: string; readonly proposal?: EditProposal; readonly partialDraft?: ExpenseDraft | null };
 
 export interface KittyChatPanelProps {
   readonly group: KittyGroup;
@@ -36,6 +63,9 @@ export interface KittyChatPanelProps {
   readonly onMutated: () => void;
   readonly onToast?: (text: string, undoLabel?: string, onUndo?: () => void) => void;
   readonly phoneMode?: boolean;
+  readonly showClaimLine?: boolean;
+  readonly claiming?: boolean;
+  readonly onClaim?: ((memberId?: NodeId) => void) | undefined;
 }
 
 function isQuestionText(t: string): boolean {
@@ -63,6 +93,9 @@ export function KittyChatPanel({
   onMutated,
   onToast,
   phoneMode = false,
+  showClaimLine = false,
+  claiming = false,
+  onClaim,
 }: KittyChatPanelProps) {
   const [feed, setFeed] = useState<readonly FeedMessage[]>([
     {
@@ -108,6 +141,10 @@ export function KittyChatPanel({
       ...prev,
       ...msgs.map((m, idx) => ({ ...m, id: `${Date.now()}-${idx}-${Math.random()}` })),
     ]);
+  };
+  const showWho = (text?: string, restoreText?: string) => {
+    pushMsg({ kind: "agent", text: text ?? WHO_MESSAGE, who: true });
+    if (restoreText !== undefined) setInput(restoreText);
   };
 
   const updateDraft = (updater: (cur: ExpenseDraft) => ExpenseDraft) => {
@@ -162,7 +199,8 @@ export function KittyChatPanel({
         pushMsg({ kind: "agent", text: receipt.message });
         return;
       }
-      const out = receipt.output as { readonly answer?: string };
+      const out = receipt.output as { readonly kind?: string; readonly answer?: string };
+      if (out.kind === "who") return showWho(out.answer, raw);
       pushMsg({ kind: "agent", text: out.answer ?? "Done." });
       return;
     }
@@ -180,11 +218,8 @@ export function KittyChatPanel({
         pushMsg({ kind: "agent", text: receipt.message });
         return;
       }
-      const out = receipt.output as {
-        readonly kind?: string;
-        readonly proposal?: EditProposal;
-        readonly message?: string;
-      };
+      const out = receipt.output as DraftOut;
+      if (out.kind === "who") return showWho(out.message, raw);
       if (out.kind === "edit-proposal" && out.proposal) {
         setProposal(out.proposal);
         pushMsg({ kind: "agent", text: "Here is the proposed change. Nothing is saved until you apply it." });
@@ -196,28 +231,13 @@ export function KittyChatPanel({
 
     // 4. Draft a new expense (rules first, AI fallback)
     setBusyLabel(aiAvailable ? "reading…" : "drafting…");
-    const receipt = await invokeAction("ext.kitty.draft", {
-      groupId: group.id,
-      text: raw,
-      via: "chat",
-    });
+    const receipt = await invokeAction("ext.kitty.draft", { groupId: group.id, text: raw, via: "chat" });
     setBusyLabel(null);
-    if (receipt.status !== "succeeded") {
-      pushMsg({ kind: "agent", text: receipt.message });
-      return;
-    }
-    const out = receipt.output as {
-      readonly kind?: string;
-      readonly draft?: ExpenseDraft;
-      readonly question?: string;
-      readonly partialDraft?: ExpenseDraft | null;
-    };
+    if (receipt.status !== "succeeded") return pushMsg({ kind: "agent", text: receipt.message });
+    const out = receipt.output as DraftOut;
+    if (out.kind === "who") return showWho(out.message, raw);
     if (out.kind === "question" && out.question) {
-      setPendingQuestion({
-        question: out.question,
-        partialDraft: out.partialDraft ?? null,
-        originalText: raw,
-      });
+      setPendingQuestion({ question: out.question, partialDraft: out.partialDraft ?? null, originalText: raw });
       pushMsg({ kind: "agent", text: out.question });
     } else if (out.draft) {
       setDraft(out.draft);
@@ -225,14 +245,11 @@ export function KittyChatPanel({
   };
 
   const handleReceiptUpload = async (file: File) => {
+    if (showClaimLine) return showWho(WHO_MESSAGE);
     setBusyLabel("reading receipt…");
     try {
       const base64 = await readFileAsBase64(file);
-      const upload = await invokeAction("asset.upload", {
-        bytes: base64,
-        encoding: "base64",
-        filename: file.name,
-      });
+      const upload = await invokeAction("asset.upload", { bytes: base64, encoding: "base64", filename: file.name });
       if (upload.status !== "succeeded") {
         setBusyLabel(null);
         pushMsg({ kind: "agent", text: `Upload failed: ${upload.message}` });
@@ -240,22 +257,11 @@ export function KittyChatPanel({
       }
       const uploaded = upload.output as { readonly path: string };
       pushMsg({ kind: "tool", text: `${file.name} → ${uploaded.path}` });
-      const draftRes = await invokeAction("ext.kitty.draft", {
-        groupId: group.id,
-        receiptAsset: uploaded.path,
-        via: "scan",
-      });
+      const draftRes = await invokeAction("ext.kitty.draft", { groupId: group.id, receiptAsset: uploaded.path, via: "scan" });
       setBusyLabel(null);
-      if (draftRes.status !== "succeeded") {
-        pushMsg({ kind: "agent", text: draftRes.message });
-        return;
-      }
-      const out = draftRes.output as {
-        readonly kind?: string;
-        readonly draft?: ExpenseDraft;
-        readonly question?: string;
-        readonly partialDraft?: ExpenseDraft | null;
-      };
+      if (draftRes.status !== "succeeded") return pushMsg({ kind: "agent", text: draftRes.message });
+      const out = draftRes.output as DraftOut;
+      if (out.kind === "who") return showWho(out.message);
       if (out.draft) {
         setDraft(out.draft);
         pushMsg({
@@ -555,23 +561,27 @@ export function KittyChatPanel({
             );
           }
           return (
-            <p
-              key={msg.id}
-              style={{
-                margin: 0,
-                fontSize: "var(--type-ui, 13px)",
-                lineHeight: 1.55,
-                fontWeight: 400,
-                color: msg.id === "welcome" ? "var(--kitty-muted)" : "var(--foreground)",
-              }}
-            >
-              {phoneMode && (
-                <span style={{ fontWeight: 700, marginRight: "6px", fontSize: "12px" }}>
-                  <span className="kitty-hl">Kitty</span>
-                </span>
+            <div key={msg.id}>
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: "var(--type-ui, 13px)",
+                  lineHeight: 1.55,
+                  fontWeight: 400,
+                  color: msg.id === "welcome" ? "var(--kitty-muted)" : "var(--foreground)",
+                }}
+              >
+                {phoneMode && (
+                  <span style={{ fontWeight: 700, marginRight: "6px", fontSize: "12px" }}>
+                    <span className="kitty-hl">Kitty</span>
+                  </span>
+                )}
+                {msg.text}
+              </p>
+              {msg.who && showClaimLine && onClaim && (
+                <ClaimLine members={members} claiming={claiming} onClaim={onClaim} variant="chat" />
               )}
-              {msg.text}
-            </p>
+            </div>
           );
         })}
 

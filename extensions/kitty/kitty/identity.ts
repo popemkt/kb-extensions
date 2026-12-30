@@ -2,9 +2,12 @@ import type { CallerKind, NodeId, Person } from "kb-ext-sdk";
 import type { KittyMember } from "./model.ts";
 
 export const NO_IDENTITY_MESSAGE = "kb does not know who you are here.";
-export const UNKNOWN_PAYER_QUESTION = "Who paid? Name them, or tap which one is you first.";
 export const UNKNOWN_SELF_MESSAGE = "Kitty does not know which member is you yet.";
+export const WHO_MESSAGE = `${UNKNOWN_SELF_MESSAGE} Tap your name, or write who paid.`;
 export const CLAIM_CALLERS: readonly CallerKind[] = ["person"];
+
+export const mentionsSelf = (text: string, includeYou: boolean): boolean =>
+  (includeYou ? /\b(?:i|me|my|myself|you)\b/i : /\b(?:i|me|my|myself)\b/i).test(text.replaceAll(/[’‘]/g, "'"));
 
 /** Whether kb knows who this person is across devices (not null and not local computer account). */
 export const isKnownPerson = (person: Person | null | undefined): person is Person =>

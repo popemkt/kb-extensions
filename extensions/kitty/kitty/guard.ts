@@ -116,8 +116,8 @@ function propsDiffer(
  * 5. Every confirmed #kitty-expense touched in the commit (or whose shares are touched)
  *    must have at least one #kitty-share child, and its shares must sum EXACTLY to its amount.
  * 6. A `kitty.f.personId` link on any node is added, changed, or cleared only by the
- *    acting human it names (one non-empty string). Deletions, `store.restore`, and
- *    `node.putBack` (top-level or in `node.batch`, for nodes absent before) are exempt.
+ *    acting human it names (one non-empty string). Deletions and `store.restore` are exempt;
+ *    `node.putBack` (alone or in `node.batch`, absent before) is exempt only for `human` (kb trusts the snapshot).
  */
 export function kittyCommitRefusal(call: CommitCall): string | null {
   const writtenById = new Map<NodeId, NodeLike | undefined>();
@@ -136,7 +136,7 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
   const expensesNeedingEdit = new Set<NodeId>();
   const expensesNeedingShareSumCheck = new Set<NodeId>();
   const isStoreRestore = call.action.id === "store.restore";
-  const restoredPersonIds = isStoreRestore ? null : putBackPersonIds(call);
+  const restoredPersonIds = isStoreRestore || call.invocation.actor !== "human" ? null : putBackPersonIds(call);
 
   // Pass 1: validate individual written nodes, immutability, negative amounts, and collect expenses
   for (const { before, after } of call.writes) {

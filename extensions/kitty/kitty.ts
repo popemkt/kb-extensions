@@ -20,7 +20,6 @@ import {
   type CodedError,
   type FailureCode,
   type NodeId,
-  type Person,
   type PropValue,
 } from "kb-ext-sdk";
 import {
@@ -31,7 +30,14 @@ import {
   pickAskQueryByRules,
 } from "./kitty/ai.ts";
 import { resolveFxRate } from "./kitty/fx.ts";
-import { kittyCommitRefusal } from "./kitty/guard.ts";
+import { KITTY_REFUSAL_PREFIX, commitTouchesMemberIdentity, kittyCommitRefusal } from "./kitty/guard.ts";
+import {
+  CLAIM_CALLERS,
+  isKnownPerson,
+  matchMemberForPerson,
+  planClaimMember,
+  planUnclaimMember,
+} from "./kitty/identity.ts";
 import {
   boolPropOf,
   buildAddExpenseBatch,
@@ -250,22 +256,6 @@ const loadGroupContext = Effect.fn("kitty.loadGroupContext")(function* (groupId:
   return { group, members, expenses };
 });
 
-function matchMemberForPerson(
-  person: Person | null,
-  members: readonly KittyMember[],
-): KittyMember | null {
-  if (person === null) return null;
-  const byId = members.find((m) => m.personId === person.id);
-  if (byId !== undefined) return byId;
-  const login = person.login?.toLowerCase();
-  if (login !== undefined) {
-    const byLogin = members.find((m) => m.personId?.toLowerCase() === login);
-    if (byLogin !== undefined) return byLogin;
-  }
-  const name = person.name.trim().toLowerCase();
-  return members.find((m) => m.name.trim().toLowerCase() === name) ?? null;
-}
-
 const loadExpenseWithParentGroup = Effect.fn("kitty.loadExpense")(function* (expenseId: NodeId) {
   const { root, map } = yield* getSubtree(expenseId, 1);
   if (!nodeHasTag(root, KITTY_TAGS.expense)) {
@@ -429,6 +419,20 @@ const WhoamiInputSchema = makeActionSchema(
   }),
 );
 
+const ClaimInputSchema = makeActionSchema(
+  Schema.Struct({
+    groupId: Schema.String,
+    memberId: Schema.optional(Schema.String),
+  }),
+);
+
+const UnclaimInputSchema = makeActionSchema(
+  Schema.Struct({
+    groupId: Schema.String,
+    memberId: Schema.String,
+  }),
+);
+
 // ---- Action handlers ----
 
 interface DraftInput {
@@ -461,7 +465,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   const { group, members, expenses } = yield* loadGroupContext(input.groupId);
   const person = yield* currentPerson();
   const callerMember = matchMemberForPerson(person, members);
-  const callerMemberId = callerMember?.id ?? members[0]?.id ?? null;
+  const callerMemberId = callerMember?.id ?? (isKnownPerson(person) ? null : (members[0]?.id ?? null));
   const rates = rememberedFxRates(expenses, group.currency);
   const today = todayIso();
 
@@ -1167,7 +1171,7 @@ const askEffect = Effect.fn("ext.kitty.ask")(function* (input: {
   const { group, members, expenses } = yield* loadGroupContext(input.groupId);
   const person = yield* currentPerson();
   const callerMember = matchMemberForPerson(person, members);
-  const callerMemberId = callerMember?.id ?? members[0]?.id ?? null;
+  const callerMemberId = callerMember?.id ?? (isKnownPerson(person) ? null : (members[0]?.id ?? null));
   const nameOf = (id: NodeId) => members.find((m) => m.id === id)?.name ?? id;
   const cur = group.currency;
 
@@ -1342,6 +1346,78 @@ const whoamiEffect = Effect.fn("ext.kitty.whoami")(function* (input: { readonly 
   };
 });
 
+const claimEffect = Effect.fn("ext.kitty.claim")(function* (input: {
+  readonly groupId: string;
+  readonly memberId?: string;
+}) {
+  const person = yield* currentPerson();
+  if (!isKnownPerson(person)) {
+    const plan = planClaimMember({
+      person,
+      group: { id: input.groupId, name: input.groupId, dates: "", currency: "EUR", memberIds: [] },
+      members: [],
+      memberId: input.memberId,
+    });
+    if (!plan.ok) return yield* Effect.fail(coded(plan.code, plan.message, plan.details));
+  }
+  const { group, members } = yield* loadGroupContext(input.groupId);
+  const plan = planClaimMember({ person, group, members, memberId: input.memberId });
+  if (!plan.ok) {
+    return yield* Effect.fail(coded(plan.code, plan.message, plan.details));
+  }
+  if (plan.calls.length === 1) {
+    const only = plan.calls[0]!;
+    const receipt = yield* invokeAction(only.action, only.input);
+    if (receipt.status === "failed") {
+      return yield* Effect.fail(coded(receipt.code, receipt.message, receipt.details));
+    }
+  } else if (plan.calls.length > 1) {
+    const receipt = yield* invokeAction("node.batch", { calls: plan.calls });
+    if (receipt.status === "failed") {
+      return yield* Effect.fail(coded(receipt.code, receipt.message, receipt.details));
+    }
+  }
+  return {
+    groupId: group.id,
+    memberId: plan.memberId,
+    memberName: plan.memberName,
+    personId: plan.personId,
+    created: plan.kind === "create",
+  };
+});
+
+const unclaimEffect = Effect.fn("ext.kitty.unclaim")(function* (input: {
+  readonly groupId: string;
+  readonly memberId: string;
+}) {
+  const person = yield* currentPerson();
+  if (!isKnownPerson(person)) {
+    const plan = planUnclaimMember({
+      person,
+      group: { id: input.groupId, name: input.groupId, dates: "", currency: "EUR", memberIds: [] },
+      members: [],
+      memberId: input.memberId,
+    });
+    if (!plan.ok) return yield* Effect.fail(coded(plan.code, plan.message));
+  }
+  const { group, members } = yield* loadGroupContext(input.groupId);
+  const plan = planUnclaimMember({ person, group, members, memberId: input.memberId });
+  if (!plan.ok) {
+    return yield* Effect.fail(coded(plan.code, plan.message));
+  }
+  const only = plan.calls[0]!;
+  const receipt = yield* invokeAction(only.action, only.input);
+  if (receipt.status === "failed") {
+    return yield* Effect.fail(coded(receipt.code, receipt.message, receipt.details));
+  }
+  return {
+    groupId: group.id,
+    memberId: plan.memberId,
+    memberName: plan.memberName,
+    unclaimed: true,
+  };
+});
+
 export default definePlugin({
   name: declaration.name,
   namespace: extensionNamespace(declaration.name),
@@ -1353,14 +1429,34 @@ export default definePlugin({
           ctx,
           "every write",
           {
-            commit: (call) => {
-              const refusal = kittyCommitRefusal(call);
-              return Effect.succeed(
-                refusal === null
+            commit: (call) =>
+              Effect.gen(function* () {
+                let knownGroupIds: NodeId[] = [];
+                if (
+                  commitTouchesMemberIdentity(call) &&
+                  call.invocation.actor === "human" &&
+                  isKnownPerson(call.invocation.person)
+                ) {
+                  const q = yield* invokeAction("graph.query", {
+                    query: `[:find ?gid :where [?t :node/id ${JSON.stringify(KITTY_TAGS.group)}] [?g :f/sys.f.type ?t] [?g :node/id ?gid]]`,
+                  });
+                  if (q.status !== "succeeded") {
+                    return {
+                      decision: "deny" as const,
+                      rule: "kitty.ledger-integrity",
+                      message: `${KITTY_REFUSAL_PREFIX} Could not verify member identity uniqueness across groups.`,
+                    };
+                  }
+                  const rows = (q.output as { readonly rows?: unknown[][] } | null)?.rows ?? [];
+                  knownGroupIds = rows
+                    .map((r) => r[0])
+                    .filter((id): id is NodeId => typeof id === "string");
+                }
+                const refusal = kittyCommitRefusal(call, knownGroupIds);
+                return refusal === null
                   ? { decision: "allow" as const }
-                  : { decision: "deny" as const, rule: "kitty.ledger-integrity", message: refusal },
-              );
-            },
+                  : { decision: "deny" as const, rule: "kitty.ledger-integrity", message: refusal };
+              }),
           },
           "ledger-integrity",
         ),
@@ -1480,6 +1576,34 @@ export default definePlugin({
             inputSchema: WhoamiInputSchema,
             outputSchema: AnyOutputSchema,
             effect: whoamiEffect,
+          }),
+        ),
+        ctx.contribute(
+          ActionPoint,
+          provideAction({
+            id: "claim",
+            title: "Claim a Kitty member as yourself",
+            description:
+              "Link the signed-in person (from currentPerson()) to an unclaimed #kitty-member in a group, or create a new member linked to them when memberId is omitted.",
+            mode: { kind: "write" },
+            callers: CLAIM_CALLERS,
+            inputSchema: ClaimInputSchema,
+            outputSchema: AnyOutputSchema,
+            effect: claimEffect,
+          }),
+        ),
+        ctx.contribute(
+          ActionPoint,
+          provideAction({
+            id: "unclaim",
+            title: "Unlink yourself from a Kitty member",
+            description:
+              "Remove the signed-in person's link (kitty.f.personId) from their own #kitty-member in a group.",
+            mode: { kind: "write" },
+            callers: CLAIM_CALLERS,
+            inputSchema: UnclaimInputSchema,
+            outputSchema: AnyOutputSchema,
+            effect: unclaimEffect,
           }),
         ),
       ],

@@ -8,6 +8,7 @@ import {
   fromMinorUnits,
   toMinorUnits,
 } from "../money.ts";
+import { KITTY_REFUSAL_PREFIX } from "../guard.ts";
 import {
   KITTY_CATEGORIES,
   KITTY_FIELDS,
@@ -81,10 +82,25 @@ function formatEditActor(whoName: string, via: string): string {
  *   debts in brackets, highlighter on proposals, Chat / Ledger / Balances tabs, and
  *   expense detail as a slide-in sheet with 44px targets.
  */
+function cleanClaimError(message: string): string {
+  return message.startsWith(KITTY_REFUSAL_PREFIX)
+    ? message.slice(KITTY_REFUSAL_PREFIX.length).trim() || message
+    : message;
+}
+
 export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
   const isPage = host.placement === "page";
   const groupId = params.id;
-  const { group, members, expenses, callerMemberId, loading, refresh } = useKittyGroupData(groupId);
+  const {
+    group,
+    members,
+    expenses,
+    callerMemberId,
+    claimedSelfMemberId,
+    showClaimLine,
+    loading,
+    refresh,
+  } = useKittyGroupData(groupId);
   const aiAvailable = useKittyAiAvailable();
 
   const [selectedExpId, setSelectedExpId] = useState<NodeId | null>(null);
@@ -103,6 +119,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
   const [inlineProposal, setInlineProposal] = useState<EditProposal | null>(null);
   const [addingMember, setAddingMember] = useState(false);
   const [newMemberName, setNewMemberName] = useState("");
+  const [claiming, setClaiming] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const desktopScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -333,6 +350,59 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
           }
         : undefined,
     );
+  };
+
+  const unclaimedMembers = useMemo(
+    () => members.filter((m) => m.personId === null),
+    [members],
+  );
+
+  const handleUnclaim = async (memberId: NodeId) => {
+    if (!group || claiming) return;
+    setClaiming(true);
+    try {
+      const receipt = await invokeAction("ext.kitty.unclaim", {
+        groupId: group.id,
+        memberId,
+      });
+      refresh();
+      if (receipt.status !== "succeeded") {
+        showToast(cleanClaimError(receipt.message));
+        return;
+      }
+      showToast("Link removed.");
+    } finally {
+      setClaiming(false);
+    }
+  };
+
+  const handleClaim = async (memberId?: NodeId) => {
+    if (!group || claiming) return;
+    setClaiming(true);
+    try {
+      const receipt = await invokeAction(
+        "ext.kitty.claim",
+        memberId !== undefined ? { groupId: group.id, memberId } : { groupId: group.id },
+      );
+      refresh();
+      if (receipt.status !== "succeeded") {
+        showToast(cleanClaimError(receipt.message));
+        return;
+      }
+      const out = receipt.output as { readonly memberId?: string; readonly memberName?: string };
+      showToast(
+        `You’re ${out.memberName ?? "linked"} here.`,
+        "Not me",
+        out.memberId
+          ? () => {
+              setToast(null);
+              void handleUnclaim(out.memberId!);
+            }
+          : undefined,
+      );
+    } finally {
+      setClaiming(false);
+    }
   };
 
   const handleAddMember = async () => {
@@ -787,26 +857,28 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
               </span>
             </div>
 
-            <div className="kitty-frow">
-              <span style={{ width: "106px", flex: "none", fontSize: "var(--type-ui, 13px)", color: "var(--kitty-muted)" }}>
-                Your share
-              </span>
-              <span
-                className="kitty-num kitty-phone-mono"
-                style={{
-                  fontSize: "var(--type-ui, 13px)",
-                  color: exp.voided
-                    ? "var(--kitty-faint)"
-                    : exp.payerId === callerMemberId
-                      ? "var(--kitty-pos)"
-                      : myShareAmt > 0
-                        ? "var(--kitty-neg)"
-                        : "var(--kitty-faint)",
-                }}
-              >
-                {mineText}
-              </span>
-            </div>
+            {callerMemberId !== null && (
+              <div className="kitty-frow">
+                <span style={{ width: "106px", flex: "none", fontSize: "var(--type-ui, 13px)", color: "var(--kitty-muted)" }}>
+                  Your share
+                </span>
+                <span
+                  className="kitty-num kitty-phone-mono"
+                  style={{
+                    fontSize: "var(--type-ui, 13px)",
+                    color: exp.voided
+                      ? "var(--kitty-faint)"
+                      : exp.payerId === callerMemberId
+                        ? "var(--kitty-pos)"
+                        : myShareAmt > 0
+                          ? "var(--kitty-neg)"
+                          : "var(--kitty-faint)",
+                  }}
+                >
+                  {mineText}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Ask to edit */}
@@ -1702,8 +1774,10 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
               {summary.transferCount > 0 ? ` · ${summary.transferCount} settle-up` : ""}
             </span>
             <span style={{ fontWeight: 600, color: "var(--foreground)" }}>
-              {formatMinor(summary.totalSpending, baseCurrency)} spent · your share{" "}
-              {formatMinor(summary.yourShare, baseCurrency)}
+              {formatMinor(summary.totalSpending, baseCurrency)} spent
+              {callerMemberId !== null
+                ? ` · your share ${formatMinor(summary.yourShare, baseCurrency)}`
+                : ""}
             </span>
           </div>
         </div>
@@ -1727,8 +1801,8 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
           >
             <span>
               <strong style={{ color: "var(--foreground)" }}>{summary.count}</strong> ·{" "}
-              {formatMinor(summary.totalSpending, baseCurrency)} (you:{" "}
-              {formatMinor(summary.yourShare, baseCurrency)})
+              {formatMinor(summary.totalSpending, baseCurrency)}
+              {callerMemberId !== null ? ` (you: ${formatMinor(summary.yourShare, baseCurrency)})` : ""}
             </span>
             <button
               type="button"
@@ -1863,6 +1937,98 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
     </div>
   );
 
+  const renderMembersInline = (compact = false) =>
+    members.length === 0 ? (
+      "None yet"
+    ) : (
+      <span
+        style={{
+          display: "inline-flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: "4px",
+        }}
+      >
+        {members.map((m, idx) => (
+          <span key={m.id} style={{ display: "inline-flex", alignItems: "center" }}>
+            <span>{m.name}</span>
+            {m.id === claimedSelfMemberId && (
+              <>
+                <span style={{ marginLeft: "4px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)" }}>
+                  (you)
+                </span>
+                <button
+                  type="button"
+                  className="kitty-pill"
+                  disabled={claiming}
+                  style={
+                    compact
+                      ? { marginLeft: "4px", minHeight: "24px", padding: "1px 7px", fontSize: "11px" }
+                      : { marginLeft: "4px", padding: "1px 7px", fontSize: "var(--type-label, 11px)" }
+                  }
+                  onClick={() => void handleUnclaim(m.id)}
+                >
+                  Not me
+                </button>
+              </>
+            )}
+            {idx < members.length - 1 ? <span style={{ color: "var(--kitty-faint)" }}>,</span> : null}
+          </span>
+        ))}
+      </span>
+    );
+
+  const renderClaimLine = (isPhone: boolean) =>
+    !showClaimLine ? null : (
+      <div
+        role="region"
+        aria-label="Which one is you?"
+        style={{
+          display: "flex",
+          flexWrap: isPhone ? "nowrap" : "wrap",
+          alignItems: "center",
+          gap: "6px",
+          padding: isPhone ? "8px 16px" : "8px 0",
+          borderTop: isPhone ? "none" : "1px solid var(--kitty-hairline)",
+          borderBottom: isPhone ? "1px solid var(--kitty-hairline)" : "none",
+          marginTop: isPhone ? 0 : "10px",
+        }}
+      >
+        <span
+          style={{
+            fontSize: "var(--type-meta, 12px)",
+            color: "var(--kitty-muted)",
+            whiteSpace: "nowrap",
+            flex: "none",
+          }}
+        >
+          Which one is you?
+        </span>
+        <div className="kitty-chip-row" style={{ flex: 1, minWidth: 0 }}>
+          {unclaimedMembers.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className="kitty-pill"
+              disabled={claiming}
+              onClick={() => void handleClaim(m.id)}
+            >
+              {m.name}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="kitty-pill"
+            disabled={claiming}
+            style={{ borderStyle: "dashed" }}
+            onClick={() => void handleClaim()}
+          >
+            Someone new
+          </button>
+        </div>
+      </div>
+    );
+
   const headline =
     myBalance > 0
       ? `You’re owed ${formatMinor(myBalance, baseCurrency)}`
@@ -1921,9 +2087,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
                 <span style={{ width: "104px", fontSize: "var(--type-ui, 13px)", color: "var(--kitty-muted)" }}>
                   Members
                 </span>
-                <span style={{ fontSize: "var(--type-ui, 13px)" }}>
-                  {members.length > 0 ? members.map((m) => m.name).join(", ") : "None yet"}
-                </span>
+                <span style={{ fontSize: "var(--type-ui, 13px)" }}>{renderMembersInline(false)}</span>
                 {addingMember ? (
                   <span style={{ display: "inline-flex", gap: "4px", marginLeft: "8px" }}>
                     <input
@@ -1990,28 +2154,32 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
                   </span>
                 </span>
               </div>
-              <div className="kitty-frow" style={{ gap: "8px" }}>
-                <UserIcon size={13} color="var(--kitty-faint)" />
-                <span style={{ width: "104px", fontSize: "var(--type-ui, 13px)", color: "var(--kitty-muted)" }}>
-                  You
-                </span>
-                <span
-                  className="kitty-num"
-                  style={{
-                    fontSize: "var(--type-ui, 13px)",
-                    fontWeight: 500,
-                    color:
-                      myBalance > 0
-                        ? "var(--kitty-pos)"
-                        : myBalance < 0
-                          ? "var(--kitty-neg)"
-                          : "var(--foreground)",
-                  }}
-                >
-                  {headline}
-                </span>
-              </div>
+              {callerMemberId !== null && (
+                <div className="kitty-frow" style={{ gap: "8px" }}>
+                  <UserIcon size={13} color="var(--kitty-faint)" />
+                  <span style={{ width: "104px", fontSize: "var(--type-ui, 13px)", color: "var(--kitty-muted)" }}>
+                    You
+                  </span>
+                  <span
+                    className="kitty-num"
+                    style={{
+                      fontSize: "var(--type-ui, 13px)",
+                      fontWeight: 500,
+                      color:
+                        myBalance > 0
+                          ? "var(--kitty-pos)"
+                          : myBalance < 0
+                            ? "var(--kitty-neg)"
+                            : "var(--foreground)",
+                    }}
+                  >
+                    {headline}
+                  </span>
+                </div>
+              )}
             </div>
+
+            {renderClaimLine(false)}
 
             <div style={{ marginTop: "24px" }}>{renderBalancesAndSettle(false)}</div>
 
@@ -2060,29 +2228,31 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
                 {group.name}
               </h1>
               <div style={{ fontSize: "12px", color: "var(--kitty-muted)", marginTop: "3px" }}>
-                {members.map((m) => m.name).join(", ")}
+                {renderMembersInline(true)}
               </div>
             </div>
-            <div style={{ textAlign: "right", flex: "none" }}>
-              <div style={{ fontSize: "11.5px", color: "var(--kitty-muted)" }}>
-                {myBalance > 0 ? "You’re owed" : myBalance < 0 ? "You owe" : "Square"}
+            {callerMemberId !== null && (
+              <div style={{ textAlign: "right", flex: "none" }}>
+                <div style={{ fontSize: "11.5px", color: "var(--kitty-muted)" }}>
+                  {myBalance > 0 ? "You’re owed" : myBalance < 0 ? "You owe" : "Square"}
+                </div>
+                <div
+                  className="kitty-phone-mono"
+                  style={{
+                    fontSize: "19px",
+                    fontWeight: 600,
+                    color:
+                      myBalance < 0
+                        ? "var(--kitty-neg)"
+                        : myBalance > 0
+                          ? "var(--kitty-pos)"
+                          : "var(--foreground)",
+                  }}
+                >
+                  {formatMinor(myBalance, baseCurrency, { brackets: true })}
+                </div>
               </div>
-              <div
-                className="kitty-phone-mono"
-                style={{
-                  fontSize: "19px",
-                  fontWeight: 600,
-                  color:
-                    myBalance < 0
-                      ? "var(--kitty-neg)"
-                      : myBalance > 0
-                        ? "var(--kitty-pos)"
-                        : "var(--foreground)",
-                }}
-              >
-                {formatMinor(myBalance, baseCurrency, { brackets: true })}
-              </div>
-            </div>
+            )}
           </div>
 
           <nav aria-label="Kitty sections" style={{ display: "flex", gap: "20px", marginTop: "8px" }}>
@@ -2114,6 +2284,8 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
             ))}
           </nav>
         </header>
+
+        {renderClaimLine(true)}
 
         <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
           {phoneTab === "chat" && (

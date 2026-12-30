@@ -8,7 +8,7 @@ Author: `popemkt` · License: `MIT`
 
 - **Six seeded tags** (and their fields & views):
   - `#kitty-group` — group name, dates, base currency, members (`#kitty-member` refs); opens directly in the Kitty Group page (`tagDefaultViews`).
-  - `#kitty-member` — member name, optional kb person id (mapped from `currentPerson()`), optional payment handle.
+  - `#kitty-member` — member name, optional `kb person id` (claimed on the group page from `currentPerson().id`), optional payment handle.
   - `#kitty-expense` — description, date, integer minor-unit amount in base currency, original amount & currency, FX rate / date / source, payer, category, capture source (`chat`, `scan`, `voice`, `settle-up`), kind (`expense` or `transfer`), status (`draft` or `confirmed`), voided flag, receipt asset path, created by; renders as a standard kb row in outlines with bookkeeping fields hidden via `sys.f.show`.
   - `#kitty-share` — child of `#kitty-expense` holding member ref, weight or exact amount, and computed integer minor-unit share.
   - `#kitty-item` — child of `#kitty-expense` for receipt lines (seeded data model in MVP; per-item split is Next).
@@ -17,7 +17,8 @@ Author: `popemkt` · License: `MIT`
 - **Server actions**:
   - Open to agents (`mode: read`): `ext.kitty.draft` (also open to paired `capture-device` callers), `ext.kitty.ask`, `ext.kitty.whoami`.
   - Approval required (`mode: write, approval: required`): `ext.kitty.add`, `ext.kitty.edit`, `ext.kitty.revert`, `ext.kitty.void`, `ext.kitty.restore`, `ext.kitty.settle`.
-- **Commit guard (`kitty.ledger-integrity`)**: refuses negative or non-integer amounts, shares that do not sum exactly to the expense amount, deletion or tampering of `#kitty-edit` records, and any change to a confirmed expense or its shares (including raw `kb set`) that does not include a new `#kitty-edit` record in the same transaction.
+  - Person only (`mode: write, callers: ["person"]`): `ext.kitty.claim`, `ext.kitty.unclaim`.
+- **Commit guard (`kitty.ledger-integrity`)**: refuses negative or non-integer amounts, shares that do not sum exactly to the expense amount, deletion or tampering of `#kitty-edit` records, any change to a confirmed expense or its shares (including raw `kb set`) without a new `#kitty-edit` record in the same transaction, and direct or conflicting edits to `#kitty-member` person links (`kitty.f.personId`).
 - **Page UI**:
   - Sidebar (`SidebarSectionPoint`): a **Kitty** section listing the store's `#kitty-group` nodes by name (live as groups are added, renamed, or deleted), opening each group in the node's default view (Kitty's group view by default, unless overridden), with a short empty state to create a `#kitty-group`.
   - Desktop (Look B): follows kb's design system tokens (`--background`, `--foreground`, `--primary`, `--radius`, hairlines), with the `#kitty-group` page (balances diverging bar, fewest-transfer settle-up with Mark paid + Undo, sentence search with live preview & removable filter chips, day-grouped sortable ledger, inline expense detail & edit timeline) and the right-edge Kitty dock (`DockPoint`).
@@ -34,7 +35,7 @@ Installing never trusts an extension, and an untrusted extension runs no code an
 
 ## Shared server and identity
 
-In v1, a group shares one kb store hosted behind `tailscale serve` (or another configured kb identity provider, see kb's `docs/identity-providers.md`). Each request carries a verified person via `currentPerson()`. Kitty maps the caller's person id to the group's matching `#kitty-member` and stamps it on newly logged expenses and `#kitty-edit` records.
+In v1, a group shares one kb store hosted behind `tailscale serve` (or another configured kb identity provider, see kb's `docs/identity-providers.md`). Each request carries a verified person via `currentPerson()`. On a group page, when no member matches you yet, Kitty shows **"Which one is you?"** so you can claim an unclaimed `#kitty-member` (storing `person.id`) or add yourself via **"Someone new"**, and **"Not me"** removes your own link. On a local `kb ui` without a configured identity provider (`provider: "local"`), Kitty treats the session as having no cross-device identity, hides the prompt, refuses `claim`/`unclaim`, and keeps its existing fallback behaviour.
 
 ## AI-off and offline behaviour
 

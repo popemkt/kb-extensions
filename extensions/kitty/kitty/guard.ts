@@ -1,4 +1,5 @@
 import type { CommitCall, NodeId, NodeLike, PropValue } from "kb-ext-sdk";
+import { NO_IDENTITY_MESSAGE, displayPersonId, isKnownPerson } from "./identity.ts";
 import { KITTY_FIELDS, KITTY_TAGS } from "./model.ts";
 
 const VALID_EDIT_KINDS = new Set(["edit", "revert", "void", "restore"]);
@@ -62,6 +63,31 @@ function refProp(node: NodeLike | undefined, fieldId: NodeId): NodeId | undefine
   return v?.t === "ref" ? v.v : undefined;
 }
 
+function refList(node: NodeLike | undefined, fieldId: NodeId): NodeId[] {
+  return (node?.props[fieldId] ?? [])
+    .filter((v): v is { t: "ref"; v: NodeId } => v.t === "ref")
+    .map((v) => v.v);
+}
+
+function personIdPropsDiffer(before: NodeLike | undefined, after: NodeLike | undefined): boolean {
+  const a = JSON.stringify(before?.props[KITTY_FIELDS.personId] ?? []);
+  const b = JSON.stringify(after?.props[KITTY_FIELDS.personId] ?? []);
+  return a !== b;
+}
+
+/** Whether a commit creates, edits, or clears `kitty.f.personId` on any `#kitty-member`. */
+export function commitTouchesMemberIdentity(call: CommitCall): boolean {
+  for (const { before, after } of call.writes) {
+    if (
+      (hasTag(before, KITTY_TAGS.member) || hasTag(after, KITTY_TAGS.member)) &&
+      personIdPropsDiffer(before, after)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function propsDiffer(
   before: NodeLike,
   after: NodeLike,
@@ -91,8 +117,14 @@ function propsDiffer(
  *    (including raw `kb set`) MUST include a newly created #kitty-edit child in the same transaction.
  * 5. Every confirmed #kitty-expense touched in the commit (or whose shares are touched)
  *    must have at least one #kitty-share child, and its shares must sum EXACTLY to its amount.
+ * 6. #kitty-member person links (`kitty.f.personId`) can only be claimed/unclaimed by a known
+ *    human caller through ext.kitty.claim / ext.kitty.unclaim, never overwriting or unlinking
+ *    another person's link, and at most one member per person in each #kitty-group.
  */
-export function kittyCommitRefusal(call: CommitCall): string | null {
+export function kittyCommitRefusal(
+  call: CommitCall,
+  knownGroupIds: readonly NodeId[] = [],
+): string | null {
   const writtenById = new Map<NodeId, NodeLike | undefined>();
   for (const w of call.writes) {
     const id = w.after?.id ?? w.before?.id;
@@ -108,9 +140,66 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
   const newEditsByExpense = new Map<NodeId, NodeLike[]>();
   const expensesNeedingEdit = new Set<NodeId>();
   const expensesNeedingShareSumCheck = new Set<NodeId>();
+  const groupsToCheckMemberUniqueness = new Set<NodeId>();
+  const neededIdentityActions = new Set<"claim" | "unclaim">();
 
   // Pass 1: validate individual written nodes, immutability, negative amounts, and collect expenses
   for (const { before, after } of call.writes) {
+    // 0a. Track #kitty-group member list changes for one-person-per-group uniqueness
+    if (after !== undefined && hasTag(after, KITTY_TAGS.group)) {
+      const beforeRefs = JSON.stringify(before?.props[KITTY_FIELDS.members] ?? []);
+      const afterRefs = JSON.stringify(after.props[KITTY_FIELDS.members] ?? []);
+      if (before === undefined || beforeRefs !== afterRefs) {
+        groupsToCheckMemberUniqueness.add(after.id);
+      }
+    }
+
+    // 0c. Validate #kitty-member personId writes
+    if (
+      (hasTag(before, KITTY_TAGS.member) || hasTag(after, KITTY_TAGS.member)) &&
+      personIdPropsDiffer(before, after)
+    ) {
+      const rawAfter = after?.props[KITTY_FIELDS.personId] ?? [];
+      if (
+        rawAfter.length > 1 ||
+        (rawAfter.length === 1 && (rawAfter[0]?.t !== "str" || rawAfter[0].v.trim().length === 0))
+      ) {
+        return refuse("A member's person link must be a single non-empty person id.");
+      }
+
+      const beforePid = strProp(before, KITTY_FIELDS.personId);
+      const afterPid = strProp(after, KITTY_FIELDS.personId);
+      const person = call.invocation.person;
+
+      if (call.invocation.actor !== "human") {
+        return refuse("Only a person can claim or unlink a Kitty member.");
+      }
+      if (!isKnownPerson(person)) {
+        return refuse(NO_IDENTITY_MESSAGE);
+      }
+
+      if (afterPid !== undefined) {
+        if (beforePid !== undefined && beforePid !== afterPid) {
+          const label = after?.text.trim() || before?.text.trim() || after?.id || before?.id || "This member";
+          return refuse(`${label} is already claimed by ${displayPersonId(beforePid)}.`);
+        }
+        if (afterPid !== person.id) {
+          return refuse("You can only claim a member for yourself.");
+        }
+        neededIdentityActions.add("claim");
+      } else if (beforePid !== undefined) {
+        if (beforePid !== person.id) {
+          return refuse("You can only unlink your own member.");
+        }
+        if (after !== undefined) {
+          neededIdentityActions.add("unclaim");
+        }
+      }
+
+      for (const gid of knownGroupIds) {
+        groupsToCheckMemberUniqueness.add(gid);
+      }
+    }
     // 0. Prevent moving/reparenting a confirmed #kitty-expense out of its #kitty-group
     if (before !== undefined && hasTag(before, KITTY_TAGS.group)) {
       const afterChildren = new Set(after?.children ?? []);
@@ -345,6 +434,35 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
     const kind = strProp(afterExp, KITTY_FIELDS.kind);
     if (kind === "transfer" && shareNodes.length !== 1) {
       return refuse(`Settle-up transfer ${expenseId} must have exactly one share (got ${shareNodes.length}).`);
+    }
+  }
+
+  // Pass 4: verify at most one member per person in each affected #kitty-group
+  for (const groupId of groupsToCheckMemberUniqueness) {
+    const groupAfter = afterOf(groupId);
+    if (groupAfter === undefined || !hasTag(groupAfter, KITTY_TAGS.group)) continue;
+    const seenByPerson = new Map<string, string>();
+    const seenMemberIds = new Set<NodeId>();
+    for (const memberId of refList(groupAfter, KITTY_FIELDS.members)) {
+      if (seenMemberIds.has(memberId)) continue;
+      seenMemberIds.add(memberId);
+      const memberAfter = afterOf(memberId);
+      const pid = strProp(memberAfter, KITTY_FIELDS.personId);
+      if (pid === undefined || pid.trim().length === 0) continue;
+      const existingName = seenByPerson.get(pid);
+      if (existingName !== undefined) {
+        const groupLabel = groupAfter.text.trim() || groupAfter.id;
+        return refuse(`${displayPersonId(pid)} is already linked to ${existingName} in ${groupLabel}.`);
+      }
+      seenByPerson.set(pid, memberAfter?.text.trim() || memberId);
+    }
+  }
+
+  // Pass 5: refuse direct edits of kitty.f.personId outside ext.kitty.claim / ext.kitty.unclaim
+  for (const kind of neededIdentityActions) {
+    const expectedAction = kind === "claim" ? "ext.kitty.claim" : "ext.kitty.unclaim";
+    if (!call.within.some((frame) => frame.id === expectedAction)) {
+      return refuse("Use Kitty to claim or unlink a member.");
     }
   }
 

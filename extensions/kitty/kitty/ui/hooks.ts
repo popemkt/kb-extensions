@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { NodeId, PropValue } from "kb-ext-sdk";
 import { invokeAction, useActionAvailable, useNode, useQuery } from "kb-ext-sdk/page";
+import { resolveCallerState, type KittyPersonLike } from "../identity.ts";
 import {
   decodeExpense,
   decodeGroup,
@@ -85,8 +86,11 @@ export interface KittyGroupData {
   readonly group: KittyGroup | null;
   readonly members: readonly KittyMember[];
   readonly expenses: readonly KittyExpense[];
+  readonly callerPerson: { readonly id: string; readonly name: string; readonly provider: string } | null;
   readonly callerMemberId: NodeId | null;
   readonly callerName: string | null;
+  readonly claimedSelfMemberId: NodeId | null;
+  readonly showClaimLine: boolean;
   readonly loading: boolean;
   readonly refresh: () => void;
 }
@@ -99,9 +103,13 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
   const watchSubNodesEdn = groupId
     ? `[:find ?cid :where [?g :node/id ${JSON.stringify(groupId)}] [?g :node/child ?e] [?e :node/child ?c] [?c :node/id ?cid]]`
     : null;
+  const watchMembersEdn = groupId
+    ? `[:find ?mid ?text ?pid :where [?g :node/id ${JSON.stringify(groupId)}] [?g :f/kitty.f.members ?m] [?m :node/id ?mid] [?m :node/text ?text] [?m :f/kitty.f.personId ?pid]]`
+    : null;
 
   const { rows: expRows } = useQuery(watchExpensesEdn);
   const { rows: subRows } = useQuery(watchSubNodesEdn);
+  const { rows: memberRows } = useQuery(watchMembersEdn);
 
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
@@ -110,15 +118,21 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
     group: KittyGroup | null;
     members: readonly KittyMember[];
     expenses: readonly KittyExpense[];
+    callerPerson: { readonly id: string; readonly name: string; readonly provider: string } | null;
     callerMemberId: NodeId | null;
     callerName: string | null;
+    claimedSelfMemberId: NodeId | null;
+    showClaimLine: boolean;
     loading: boolean;
   }>({
     group: null,
     members: [],
     expenses: [],
+    callerPerson: null,
     callerMemberId: null,
     callerName: null,
+    claimedSelfMemberId: null,
+    showClaimLine: false,
     loading: Boolean(groupId),
   });
 
@@ -132,9 +146,10 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         expCount: expRows?.length ?? 0,
         expSig: expRows,
         subCount: subRows?.length ?? 0,
+        memberSig: memberRows,
         tick,
       }),
-    [groupId, liveGroupNode, expRows, subRows, tick],
+    [groupId, liveGroupNode, expRows, subRows, memberRows, tick],
   );
 
   useEffect(() => {
@@ -143,8 +158,11 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         group: null,
         members: [],
         expenses: [],
+        callerPerson: null,
         callerMemberId: null,
         callerName: null,
+        claimedSelfMemberId: null,
+        showClaimLine: false,
         loading: false,
       });
       return;
@@ -195,27 +213,20 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         }
       }
 
-      let callerMemberId: NodeId | null = members[0]?.id ?? null;
-      let callerName: string | null = members[0]?.name ?? null;
-      if (whoamiRes.status === "succeeded") {
-        const w = whoamiRes.output as {
-          readonly person?: { readonly name?: string } | null;
-          readonly member?: KittyMember | null;
-        } | null;
-        if (w?.member) {
-          callerMemberId = w.member.id;
-          callerName = w.member.name;
-        } else if (w?.person?.name) {
-          callerName = w.person.name;
-        }
-      }
+      const w =
+        whoamiRes.status === "succeeded"
+          ? (whoamiRes.output as {
+              readonly person?: KittyPersonLike | null;
+              readonly member?: KittyMember | null;
+            } | null)
+          : null;
+      const resolved = resolveCallerState(w?.person, w?.member, members);
 
       setState({
         group,
         members,
         expenses,
-        callerMemberId,
-        callerName,
+        ...resolved,
         loading: false,
       });
     })();

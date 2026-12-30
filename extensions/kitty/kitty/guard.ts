@@ -1,4 +1,5 @@
 import type { CommitCall, NodeId, NodeLike, PropValue } from "kb-ext-sdk";
+import { NO_IDENTITY_MESSAGE, displayPersonId, isKnownPerson } from "./identity.ts";
 import { KITTY_FIELDS, KITTY_TAGS } from "./model.ts";
 
 const VALID_EDIT_KINDS = new Set(["edit", "revert", "void", "restore"]);
@@ -62,6 +63,25 @@ function refProp(node: NodeLike | undefined, fieldId: NodeId): NodeId | undefine
   return v?.t === "ref" ? v.v : undefined;
 }
 
+const personIdChanged = (before: NodeLike | undefined, after: NodeLike | undefined): boolean =>
+  JSON.stringify(before?.props[KITTY_FIELDS.personId] ?? []) !==
+  JSON.stringify(after?.props[KITTY_FIELDS.personId] ?? []);
+
+/** Put-back node id -> serialized `kitty.f.personId` from top-level or batched `node.putBack`. */
+function putBackPersonIds(call: CommitCall): ReadonlyMap<NodeId, string> {
+  const out = new Map<NodeId, string>();
+  type Call = { readonly action?: string; readonly input?: { readonly nodes?: unknown; readonly calls?: unknown } | null };
+  const top = { action: call.action.id, input: call.invocation.input } as Call;
+  const batched = top.action === "node.batch" ? top.input?.calls : undefined;
+  for (const c of [top, ...(Array.isArray(batched) ? (batched as readonly (Call | null)[]) : [])]) {
+    if (c?.action !== "node.putBack" || !Array.isArray(c.input?.nodes)) continue;
+    for (const n of c.input.nodes as readonly { id?: unknown; props?: Record<NodeId, PropValue[]> }[]) {
+      if (typeof n?.id === "string") out.set(n.id, JSON.stringify(n.props?.[KITTY_FIELDS.personId] ?? []));
+    }
+  }
+  return out;
+}
+
 function propsDiffer(
   before: NodeLike,
   after: NodeLike,
@@ -91,6 +111,9 @@ function propsDiffer(
  *    (including raw `kb set`) MUST include a newly created #kitty-edit child in the same transaction.
  * 5. Every confirmed #kitty-expense touched in the commit (or whose shares are touched)
  *    must have at least one #kitty-share child, and its shares must sum EXACTLY to its amount.
+ * 6. A `kitty.f.personId` link on any node is added, changed, or cleared only by the
+ *    acting human it names (one non-empty string). Deletions and `store.restore` are exempt;
+ *    `node.putBack` (alone or in `node.batch`, absent before) is exempt only for `human` (kb trusts the snapshot).
  */
 export function kittyCommitRefusal(call: CommitCall): string | null {
   const writtenById = new Map<NodeId, NodeLike | undefined>();
@@ -108,9 +131,36 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
   const newEditsByExpense = new Map<NodeId, NodeLike[]>();
   const expensesNeedingEdit = new Set<NodeId>();
   const expensesNeedingShareSumCheck = new Set<NodeId>();
+  const isStoreRestore = call.action.id === "store.restore";
+  const restoredPersonIds = isStoreRestore || call.invocation.actor !== "human" ? null : putBackPersonIds(call);
 
   // Pass 1: validate individual written nodes, immutability, negative amounts, and collect expenses
   for (const { before, after } of call.writes) {
+    if (!isStoreRestore && after !== undefined && personIdChanged(before, after)) {
+      const rawAfter = after.props[KITTY_FIELDS.personId] ?? [];
+      if (!(before === undefined && restoredPersonIds?.get(after.id) === JSON.stringify(rawAfter))) {
+        if (call.invocation.actor !== "human") return refuse("Only a person can claim or unlink a Kitty member.");
+        const person = call.invocation.person;
+        if (!isKnownPerson(person)) return refuse(NO_IDENTITY_MESSAGE);
+        if (rawAfter.length > 1 || (rawAfter.length === 1 && (rawAfter[0]?.t !== "str" || !rawAfter[0].v.trim()))) {
+          return refuse("A member's person link must be a single non-empty person id.");
+        }
+        const rawBefore = before?.props[KITTY_FIELDS.personId] ?? [];
+        const badBefore = rawBefore.find((v) => v.t !== "str" || v.v !== person.id);
+        if (badBefore !== undefined) {
+          if (rawAfter.length === 0) return refuse("You can only unlink your own member.");
+          const beforePid = strProp(before, KITTY_FIELDS.personId);
+          return refuse(
+            beforePid !== undefined
+              ? `${after.text.trim() || after.id} is already claimed by ${displayPersonId(beforePid)}.`
+              : "You can only change your own member link.",
+          );
+        }
+        if (rawAfter.some((v) => v.t !== "str" || v.v !== person.id)) {
+          return refuse("You can only claim a member for yourself.");
+        }
+      }
+    }
     // 0. Prevent moving/reparenting a confirmed #kitty-expense out of its #kitty-group
     if (before !== undefined && hasTag(before, KITTY_TAGS.group)) {
       const afterChildren = new Set(after?.children ?? []);

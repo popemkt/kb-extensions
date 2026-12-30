@@ -37,6 +37,12 @@ function addDaysIso(isoDate: string, deltaDays: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+const SELF_SEARCH_RE = /\b(?:involves me|involving me|with me|my share|mine|i'm in|i was in|i paid|paid by me)\b/i;
+
+export function mentionsUnresolvedSelf(query: string, callerMemberId: NodeId | null): boolean {
+  return callerMemberId === null && SELF_SEARCH_RE.test(query.replaceAll(/[’‘]/g, "'"));
+}
+
 /**
  * Parse a natural-language search sentence (e.g. "food over 20 Ana paid this week")
  * into structured, removable filter chips. Leftover words become a `text` chip.
@@ -45,7 +51,7 @@ export function parseSearchQuery(query: string, ctx: SearchParseContext): Ledger
   let low = ` ${query.toLowerCase().replaceAll(/[’‘]/g, "'")} `;
   const out: LedgerFilterChip[] = [];
 
-  const selfId = ctx.callerMemberId ?? ctx.members[0]?.id ?? null;
+  const selfId = ctx.callerMemberId;
   const aliases = new Map<string, NodeId>();
   if (selfId !== null) {
     aliases.set("me", selfId);
@@ -110,10 +116,11 @@ export function parseSearchQuery(query: string, ctx: SearchParseContext): Ledger
     });
   }
 
-  if (selfId !== null) {
-    take(/\b(?:involves me|involving me|with me|my share|mine|i'm in|i was in)\b/gi, () => {
-      out.push({ kind: "person", memberId: selfId });
-    });
+  take(/\b(?:involves me|involving me|with me|my share|mine|i'm in|i was in)\b/gi, () => {
+    if (selfId !== null) out.push({ kind: "person", memberId: selfId });
+  });
+  if (selfId === null) {
+    take(/\b(?:i paid|paid by me)\b/gi, () => {});
   }
 
   if (nonSelfNames.length > 0) {

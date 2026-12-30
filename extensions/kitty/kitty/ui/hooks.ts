@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type { NodeId, PropValue } from "kb-ext-sdk";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { NodeId, Person, PropValue } from "kb-ext-sdk";
 import { invokeAction, useActionAvailable, useNode, useQuery } from "kb-ext-sdk/page";
+import { KITTY_REFUSAL_PREFIX } from "../guard.ts";
+import { callerMemberIdFor, isKnownPerson } from "../identity.ts";
 import {
   decodeExpense,
   decodeGroup,
@@ -86,7 +88,8 @@ export interface KittyGroupData {
   readonly members: readonly KittyMember[];
   readonly expenses: readonly KittyExpense[];
   readonly callerMemberId: NodeId | null;
-  readonly callerName: string | null;
+  readonly claimedSelfMemberId: NodeId | null;
+  readonly showClaimLine: boolean;
   readonly loading: boolean;
   readonly refresh: () => void;
 }
@@ -99,26 +102,24 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
   const watchSubNodesEdn = groupId
     ? `[:find ?cid :where [?g :node/id ${JSON.stringify(groupId)}] [?g :node/child ?e] [?e :node/child ?c] [?c :node/id ?cid]]`
     : null;
+  const watchMembersEdn = groupId
+    ? `[:find ?mid ?text ?pid :where [?g :node/id ${JSON.stringify(groupId)}] [?g :f/kitty.f.members ?m] [?m :node/id ?mid] [?m :node/text ?text] [?m :f/kitty.f.personId ?pid]]`
+    : null;
 
   const { rows: expRows } = useQuery(watchExpensesEdn);
   const { rows: subRows } = useQuery(watchSubNodesEdn);
+  const { rows: memberRows } = useQuery(watchMembersEdn);
 
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
-  const [state, setState] = useState<{
-    group: KittyGroup | null;
-    members: readonly KittyMember[];
-    expenses: readonly KittyExpense[];
-    callerMemberId: NodeId | null;
-    callerName: string | null;
-    loading: boolean;
-  }>({
+  const [state, setState] = useState<Omit<KittyGroupData, "refresh">>({
     group: null,
     members: [],
     expenses: [],
     callerMemberId: null,
-    callerName: null,
+    claimedSelfMemberId: null,
+    showClaimLine: false,
     loading: Boolean(groupId),
   });
 
@@ -132,9 +133,10 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         expCount: expRows?.length ?? 0,
         expSig: expRows,
         subCount: subRows?.length ?? 0,
+        memberSig: memberRows,
         tick,
       }),
-    [groupId, liveGroupNode, expRows, subRows, tick],
+    [groupId, liveGroupNode, expRows, subRows, memberRows, tick],
   );
 
   useEffect(() => {
@@ -144,7 +146,8 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         members: [],
         expenses: [],
         callerMemberId: null,
-        callerName: null,
+        claimedSelfMemberId: null,
+        showClaimLine: false,
         loading: false,
       });
       return;
@@ -195,27 +198,21 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         }
       }
 
-      let callerMemberId: NodeId | null = members[0]?.id ?? null;
-      let callerName: string | null = members[0]?.name ?? null;
-      if (whoamiRes.status === "succeeded") {
-        const w = whoamiRes.output as {
-          readonly person?: { readonly name?: string } | null;
-          readonly member?: KittyMember | null;
-        } | null;
-        if (w?.member) {
-          callerMemberId = w.member.id;
-          callerName = w.member.name;
-        } else if (w?.person?.name) {
-          callerName = w.person.name;
-        }
-      }
+      const w =
+        whoamiRes.status === "succeeded"
+          ? (whoamiRes.output as { readonly person?: Person | null; readonly member?: KittyMember | null } | null)
+          : null;
+      const known = isKnownPerson(w?.person);
+      const callerMemberId = callerMemberIdFor(w?.person, w?.member, members);
+      const claimedSelfMemberId = known ? callerMemberId : null;
 
       setState({
         group,
         members,
         expenses,
         callerMemberId,
-        callerName,
+        claimedSelfMemberId,
+        showClaimLine: known && callerMemberId === null,
         loading: false,
       });
     })();
@@ -225,6 +222,37 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
   }, [groupId, liveKey]);
 
   return { ...state, refresh };
+}
+
+export function useKittyIdentityActions(groupId: NodeId | null | undefined, refresh: () => void, onToast?: (text: string, act?: string, go?: () => void) => void) {
+  const [claiming, setClaiming] = useState(false);
+  const run = async (id: string, input: Record<string, unknown>, onOk: (out: Record<string, unknown>) => void) => {
+    if (!groupId || claiming) return;
+    setClaiming(true);
+    try {
+      const r = await invokeAction(id, input);
+      refresh();
+      if (r.status === "succeeded") onOk((r.output ?? {}) as Record<string, unknown>);
+      else onToast?.(r.message.replace(KITTY_REFUSAL_PREFIX, "").trim() || r.message);
+    } finally { setClaiming(false); }
+  };
+  const unclaim = () => run("ext.kitty.unclaim", { groupId }, (out) => {
+    const ids = Array.isArray(out["memberIds"]) ? out["memberIds"].filter((x): x is NodeId => typeof x === "string") : [];
+    onToast?.("Link removed.", ids.length === 1 ? "Undo" : undefined, ids.length === 1 ? () => void claim(ids[0]) : undefined);
+  });
+  const claim = (memberId?: NodeId) => run("ext.kitty.claim", memberId !== undefined ? { groupId, memberId } : { groupId }, (out) =>
+    onToast?.(`You’re ${typeof out["memberName"] === "string" ? out["memberName"] : "linked"} here.`, "Not me", () => void unclaim()));
+  return { claiming, claim, unclaim };
+}
+
+/** What Kitty has open, or is still reading, was read for the member you were. If you were one and that changes, `drop` it. */
+export function useDropWhenYouChange(you: NodeId | null, open: boolean, busy: boolean, drop: () => void) {
+  const readFor = useRef<NodeId | null>(null);
+  useEffect(() => {
+    if (!open && !busy) readFor.current = null;
+    else if (readFor.current === null) readFor.current = you;
+    else if (!busy && readFor.current !== you) drop(); // a reply on its way is dropped once it is in
+  }, [you, open, busy]);
 }
 
 export function useKittyAiAvailable(): boolean | null {

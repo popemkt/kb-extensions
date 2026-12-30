@@ -88,6 +88,9 @@ export function buildDraftPrompt(args: {
   return { system, message: parts.join("\n\n") };
 }
 
+const isSelfWord = (raw: unknown): boolean =>
+  typeof raw === "string" && /^(?:me|i|you|myself)$/.test(raw.trim().toLowerCase());
+
 function resolveMemberByName(
   rawName: unknown,
   members: readonly KittyMember[],
@@ -95,9 +98,8 @@ function resolveMemberByName(
 ): NodeId | undefined {
   if (typeof rawName !== "string") return undefined;
   const low = rawName.trim().toLowerCase();
-  if (low === "me" || low === "i" || low === "you") {
-    return callerMemberId ?? members[0]?.id;
-  }
+  if (!low) return undefined;
+  if (isSelfWord(low)) return callerMemberId ?? undefined;
   return (
     members.find((m) => m.name.toLowerCase() === low)?.id ??
     members.find((m) => m.name.toLowerCase().startsWith(low))?.id
@@ -118,7 +120,7 @@ export function parseAiDraftReply(
     readonly rememberedRates: Readonly<Record<string, { readonly rate: number; readonly date: string }>>;
     readonly allowQuestion: boolean;
   },
-): { readonly draft: ExpenseDraft | null; readonly question: string | null } {
+): { readonly draft: ExpenseDraft | null; readonly question: string | null; readonly needsWho?: true } {
   const obj = extractJsonObject(replyText);
   if (obj === null) return { draft: null, question: null };
 
@@ -147,11 +149,8 @@ export function parseAiDraftReply(
   const origAmount = toMinorUnits(rawAmt, origCurrency);
   const amount = isForeign ? convertMinorUnits(origAmount, origCurrency, baseCurrency, fxRate) : origAmount;
 
-  const payerId =
-    resolveMemberByName(obj["payer"], args.members, args.callerMemberId) ??
-    args.callerMemberId ??
-    args.members[0]?.id;
-  if (payerId === undefined) return { draft: null, question: null };
+  const payerId = resolveMemberByName(obj["payer"], args.members, args.callerMemberId) ?? args.callerMemberId;
+  if (payerId === null) return { draft: null, question: null, needsWho: true };
 
   const rawShares = Array.isArray(obj["shares"]) ? obj["shares"] : [];
   const parsedWeights: { memberId: NodeId; weight: number }[] = [];
@@ -159,6 +158,9 @@ export function parseAiDraftReply(
   for (const item of rawShares) {
     if (typeof item !== "object" || item === null) continue;
     const rec = item as Record<string, unknown>;
+    if (args.callerMemberId === null && isSelfWord(rec["member"])) {
+      return { draft: null, question: null, needsWho: true };
+    }
     const memberId = resolveMemberByName(rec["member"], args.members, args.callerMemberId);
     const w = typeof rec["weight"] === "number" && rec["weight"] > 0 ? rec["weight"] : 1;
     if (memberId !== undefined && !seen.has(memberId)) {

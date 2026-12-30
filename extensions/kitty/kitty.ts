@@ -20,7 +20,6 @@ import {
   type CodedError,
   type FailureCode,
   type NodeId,
-  type Person,
   type PropValue,
 } from "kb-ext-sdk";
 import {
@@ -33,12 +32,22 @@ import {
 import { resolveFxRate } from "./kitty/fx.ts";
 import { kittyCommitRefusal } from "./kitty/guard.ts";
 import {
+  CLAIM_CALLERS,
+  NO_IDENTITY_MESSAGE,
+  WHO_MESSAGE,
+  callerMemberIdFor,
+  displayPersonId,
+  isKnownPerson,
+  matchMemberForPerson,
+} from "./kitty/identity.ts";
+import {
   boolPropOf,
   buildAddExpenseBatch,
   buildEditExpenseBatch,
   decodeExpense,
   decodeGroup,
   decodeMember,
+  makeKittyNodeId,
   nodeHasTag,
   normalizeEditPatch,
   rememberedFxRates,
@@ -54,11 +63,14 @@ import {
 } from "./kitty/money.ts";
 import {
   applyClarificationToDraft,
+  matchExplicitPayer,
+  mentionsSelf,
   parseEditProposalRules,
   parseExpenseRules,
 } from "./kitty/parser.ts";
 import {
   KITTY_EXTENSION_NODE,
+  KITTY_FIELDS,
   KITTY_SETTINGS,
   KITTY_TAGS,
   declaration,
@@ -219,8 +231,8 @@ const readDefaultCurrency = Effect.fn("kitty.readDefaultCurrency")(function* () 
   return (strPropOf(node ?? undefined, KITTY_SETTINGS.defaultCurrency) ?? "EUR").toUpperCase();
 });
 
-const loadGroupContext = Effect.fn("kitty.loadGroupContext")(function* (groupId: NodeId) {
-  const { root, map } = yield* getSubtree(groupId, 2);
+const loadGroupMembers = Effect.fn("kitty.loadGroupMembers")(function* (groupId: NodeId, depth = 0) {
+  const { root, map } = yield* getSubtree(groupId, depth);
   if (!nodeHasTag(root, KITTY_TAGS.group)) {
     return yield* Effect.fail(coded("invalid_input", `Node ${groupId} is not tagged #kitty-group`));
   }
@@ -233,6 +245,11 @@ const loadGroupContext = Effect.fn("kitty.loadGroupContext")(function* (groupId:
       if (mNode !== null) members.push(decodeMember(mNode));
     }
   }
+  return { root, map, group, members };
+});
+
+const loadGroupContext = Effect.fn("kitty.loadGroupContext")(function* (groupId: NodeId) {
+  const { root, map, group, members } = yield* loadGroupMembers(groupId, 2);
   const memberNames = new Map(members.map((m) => [m.id, m.name]));
   const expenses: KittyExpense[] = [];
   for (const childId of root.children) {
@@ -249,22 +266,6 @@ const loadGroupContext = Effect.fn("kitty.loadGroupContext")(function* (groupId:
   }
   return { group, members, expenses };
 });
-
-function matchMemberForPerson(
-  person: Person | null,
-  members: readonly KittyMember[],
-): KittyMember | null {
-  if (person === null) return null;
-  const byId = members.find((m) => m.personId === person.id);
-  if (byId !== undefined) return byId;
-  const login = person.login?.toLowerCase();
-  if (login !== undefined) {
-    const byLogin = members.find((m) => m.personId?.toLowerCase() === login);
-    if (byLogin !== undefined) return byLogin;
-  }
-  const name = person.name.trim().toLowerCase();
-  return members.find((m) => m.name.trim().toLowerCase() === name) ?? null;
-}
 
 const loadExpenseWithParentGroup = Effect.fn("kitty.loadExpense")(function* (expenseId: NodeId) {
   const { root, map } = yield* getSubtree(expenseId, 1);
@@ -429,6 +430,9 @@ const WhoamiInputSchema = makeActionSchema(
   }),
 );
 
+const ClaimInputSchema = makeActionSchema(Schema.Struct({ groupId: Schema.String, memberId: Schema.optional(Schema.String) }));
+const UnclaimInputSchema = makeActionSchema(Schema.Struct({ groupId: Schema.String }));
+
 // ---- Action handlers ----
 
 interface DraftInput {
@@ -461,7 +465,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   const { group, members, expenses } = yield* loadGroupContext(input.groupId);
   const person = yield* currentPerson();
   const callerMember = matchMemberForPerson(person, members);
-  const callerMemberId = callerMember?.id ?? members[0]?.id ?? null;
+  const callerMemberId = callerMemberIdFor(person, callerMember, members);
   const rates = rememberedFxRates(expenses, group.currency);
   const today = todayIso();
 
@@ -469,6 +473,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   const aiSetting = yield* readAiSetting();
   const aiAvailable = agentOnHost && aiSetting;
   const fxFetchEnabled = yield* readFxFetchSetting();
+  const whoReply = (aiUsed = false) => ({ kind: "who" as const, message: WHO_MESSAGE, aiUsed, aiAvailable });
 
   // 1. Scoped edit proposal on an existing expense
   if (input.expenseId !== undefined) {
@@ -477,9 +482,8 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
       return yield* Effect.fail(coded("not_found", `Expense ${input.expenseId} not found in group ${group.id}`));
     }
     const text = input.text?.trim() ?? "";
-    if (!text) {
-      return yield* Effect.fail(coded("invalid_input", "Provide an edit instruction in text"));
-    }
+    if (!text) return yield* Effect.fail(coded("invalid_input", "Provide an edit instruction in text"));
+    if (callerMemberId === null && mentionsSelf(text, false)) return whoReply();
     const proposal = parseEditProposalRules(text, target, members, group.currency, callerMemberId);
     if (proposal !== null) {
       return {
@@ -559,6 +563,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   }
 
   // 3. Re-parsing with a single clarification answer (never asks a second question)
+  if (callerMemberId === null && mentionsSelf(input.clarification ?? "", true)) return whoReply();
   if (input.clarification !== undefined && input.previousDraft !== undefined && typeof input.previousDraft === "object" && input.previousDraft !== null) {
     const prev = input.previousDraft as ExpenseDraft;
     const updated = applyClarificationToDraft(prev, input.clarification, {
@@ -577,6 +582,11 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   const via: ExpenseVia = input.via ?? (input.receiptAsset ? "scan" : "chat");
   const hasPhoto = typeof input.receiptAsset === "string" && input.receiptAsset.length > 0;
   const rawText = input.text?.trim() ?? "";
+  const hasReceiptText = Boolean(input.receiptText?.trim());
+  if (callerMemberId === null && (hasPhoto || hasReceiptText || rawText.length > 0)) {
+    const namesPayer = matchExplicitPayer(rawText, members) !== null;
+    if (!namesPayer || mentionsSelf(rawText, true)) return whoReply();
+  }
 
   // 4. Rules first for typed text (when no receipt photo is attached)
   if (!hasPhoto && rawText.length > 0) {
@@ -624,14 +634,9 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
           rememberedRates: rates,
           allowQuestion: input.clarification === undefined,
         });
+        if (parsed.needsWho) return whoReply(true);
         if (parsed.question !== null && input.clarification === undefined) {
-          return {
-            kind: "question" as const,
-            question: parsed.question,
-            partialDraft: parsed.draft,
-            aiUsed: true,
-            aiAvailable,
-          };
+          return { kind: "question" as const, question: parsed.question, partialDraft: parsed.draft, aiUsed: true, aiAvailable };
         }
         if (parsed.draft !== null) {
           const enriched = yield* enrichDraftFx(parsed.draft, rates, fxFetchEnabled);
@@ -642,13 +647,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
 
     // Fall back to rules question or best guess when AI is off or couldn't parse
     if (ruled.question !== null && input.clarification === undefined) {
-      return {
-        kind: "question" as const,
-        question: ruled.question,
-        partialDraft: ruled.draft,
-        aiUsed: false,
-        aiAvailable,
-      };
+      return { kind: "question" as const, question: ruled.question, partialDraft: ruled.draft, aiUsed: false, aiAvailable };
     }
     if (ruled.draft !== null) {
       const enriched = yield* enrichDraftFx(ruled.draft, rates, fxFetchEnabled);
@@ -664,7 +663,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   }
 
   // 5. Receipt scan (photo and/or receiptText)
-  if (hasPhoto || (input.receiptText && input.receiptText.trim().length > 0)) {
+  if (hasPhoto || hasReceiptText) {
     if (aiAvailable) {
       const prompt = buildDraftPrompt({
         members,
@@ -693,14 +692,9 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
           rememberedRates: rates,
           allowQuestion: input.clarification === undefined,
         });
+        if (parsed.needsWho) return whoReply(true);
         if (parsed.question !== null && input.clarification === undefined) {
-          return {
-            kind: "question" as const,
-            question: parsed.question,
-            partialDraft: parsed.draft,
-            aiUsed: true,
-            aiAvailable,
-          };
+          return { kind: "question" as const, question: parsed.question, partialDraft: parsed.draft, aiUsed: true, aiAvailable };
         }
         if (parsed.draft !== null) {
           const enriched = yield* enrichDraftFx(parsed.draft, rates, fxFetchEnabled);
@@ -830,7 +824,7 @@ const addEffect = Effect.fn("ext.kitty.add")(function* (input: AddInput) {
     category,
     via: input.via ?? (input.receiptAsset ? "scan" : "chat"),
     kind: input.kind ?? "expense",
-    createdById: callerMember?.id ?? input.payerId,
+    createdById: callerMember?.id ?? null,
     receiptAsset: input.receiptAsset ?? null,
     members,
     shares: computedShares,
@@ -1138,7 +1132,7 @@ const settleEffect = Effect.fn("ext.kitty.settle")(function* (input: {
     category: "Settle",
     via: "settle-up",
     kind: "transfer",
-    createdById: callerMember?.id ?? fromMember.id,
+    createdById: callerMember?.id ?? null,
     receiptAsset: null,
     members,
     shares: [{ memberId: toMember.id, weight: 1, amount }],
@@ -1167,7 +1161,7 @@ const askEffect = Effect.fn("ext.kitty.ask")(function* (input: {
   const { group, members, expenses } = yield* loadGroupContext(input.groupId);
   const person = yield* currentPerson();
   const callerMember = matchMemberForPerson(person, members);
-  const callerMemberId = callerMember?.id ?? members[0]?.id ?? null;
+  const callerMemberId = callerMemberIdFor(person, callerMember, members);
   const nameOf = (id: NodeId) => members.find((m) => m.id === id)?.name ?? id;
   const cur = group.currency;
 
@@ -1180,6 +1174,10 @@ const askEffect = Effect.fn("ext.kitty.ask")(function* (input: {
   const aiSetting = yield* readAiSetting();
   const aiAvailable = agentOnHost && aiSetting;
   const fxFetchEnabled = yield* readFxFetchSetting();
+
+  if (callerMemberId === null && mentionsSelf(input.question, false)) {
+    return { kind: "who" as const, answer: WHO_MESSAGE, queryKind: "who" as const, data: null, references: [], aiUsed: false, aiAvailable };
+  }
 
   let aiUsed = false;
   let spec = pickAskQueryByRules(input.question, members, scopedExpense?.id ?? null);
@@ -1207,14 +1205,11 @@ const askEffect = Effect.fn("ext.kitty.ask")(function* (input: {
   const plan = computeSettleUpPlan(balances);
 
   if (spec.kind === "expense_share" && scopedExpense !== null) {
-    const myShare =
-      callerMemberId !== null
-        ? (scopedExpense.shares.find((s) => s.memberId === callerMemberId)?.amount ?? 0)
-        : 0;
+    const myShare = callerMemberId !== null ? (scopedExpense.shares.find((s) => s.memberId === callerMemberId)?.amount ?? 0) : 0;
     const splitNames = scopedExpense.shares.map((s) => `${nameOf(s.memberId)} (${formatMinor(s.amount, cur)})`).join(", ");
     const answer =
-      `${scopedExpense.description}: ${formatMinor(scopedExpense.amount, cur)} paid by ${nameOf(scopedExpense.payerId)}, split ${splitNames}. ` +
-      (myShare > 0 ? `Your share is ${formatMinor(myShare, cur)}.` : "You are not in this split.") +
+      `${scopedExpense.description}: ${formatMinor(scopedExpense.amount, cur)} paid by ${nameOf(scopedExpense.payerId)}, split ${splitNames}.` +
+      (callerMemberId === null ? "" : myShare > 0 ? ` Your share is ${formatMinor(myShare, cur)}.` : " You are not in this split.") +
       (scopedExpense.voided ? " It is voided, so it does not count toward balances." : "");
     return {
       answer,
@@ -1333,13 +1328,60 @@ const whoamiEffect = Effect.fn("ext.kitty.whoami")(function* (input: { readonly 
   const person = yield* currentPerson();
   let member: KittyMember | null = null;
   if (input.groupId !== undefined) {
-    const { members } = yield* loadGroupContext(input.groupId);
+    const { members } = yield* loadGroupMembers(input.groupId);
     member = matchMemberForPerson(person, members);
   }
   return {
     person: person === null ? null : { id: person.id, name: person.name, provider: person.provider },
     member,
   };
+});
+
+const writeOrFail = Effect.fn("kitty.writeOrFail")(function* (action: string, input: Readonly<Record<string, unknown>>) {
+  const receipt = yield* invokeAction(action, input);
+  if (receipt.status === "failed") return yield* Effect.fail(coded(receipt.code, receipt.message, receipt.details));
+});
+
+const claimEffect = Effect.fn("ext.kitty.claim")(function* (input: { readonly groupId: string; readonly memberId?: string }) {
+  const person = yield* currentPerson();
+  if (!isKnownPerson(person)) return yield* Effect.fail(coded("forbidden", NO_IDENTITY_MESSAGE));
+  const { group, members } = yield* loadGroupMembers(input.groupId);
+  const existingMine = members.find((m) => m.personId === person.id);
+  if (input.memberId === undefined) {
+    if (existingMine !== undefined) return yield* Effect.fail(coded("conflict", `You are already linked to ${existingMine.name} in ${group.name}.`));
+    const memberId = makeKittyNodeId("mem");
+    const memberName = person.name.trim() || displayPersonId(person.id);
+    const link = { field: KITTY_FIELDS.personId, value: { t: "str", v: person.id } };
+    const inGroup = { field: KITTY_FIELDS.members, value: { t: "ref", v: memberId } };
+    yield* writeOrFail("node.batch", {
+      calls: [
+        { action: "node.add", input: { id: memberId, text: memberName, parent: null, tags: [KITTY_TAGS.member], props: [link] } },
+        { action: "node.update", input: { id: group.id, setProps: [inGroup] } },
+      ],
+    });
+    return { groupId: group.id, memberId, memberName, personId: person.id, created: true };
+  }
+  const target = members.find((m) => m.id === input.memberId);
+  if (target === undefined) return yield* Effect.fail(coded("not_found", `Member ${input.memberId} is not in group ${group.name}.`));
+  if (target.personId === person.id) return { groupId: group.id, memberId: target.id, memberName: target.name, personId: person.id, created: false };
+  if (target.personId !== null) return yield* Effect.fail(coded("conflict", `${target.name} is already claimed by ${displayPersonId(target.personId)}.`));
+  if (existingMine !== undefined) return yield* Effect.fail(coded("conflict", `You are already linked to ${existingMine.name} in ${group.name}.`));
+  yield* writeOrFail("node.update", {
+    id: target.id,
+    unsetProps: [{ field: KITTY_FIELDS.personId }],
+    setProps: [{ field: KITTY_FIELDS.personId, value: { t: "str", v: person.id } }],
+  });
+  return { groupId: group.id, memberId: target.id, memberName: target.name, personId: person.id, created: false };
+});
+
+const unclaimEffect = Effect.fn("ext.kitty.unclaim")(function* (input: { readonly groupId: string }) {
+  const person = yield* currentPerson();
+  if (!isKnownPerson(person)) return yield* Effect.fail(coded("forbidden", NO_IDENTITY_MESSAGE));
+  const { group, members } = yield* loadGroupMembers(input.groupId);
+  const mine = members.filter((m) => m.personId === person.id);
+  if (mine.length === 0) return yield* Effect.fail(coded("conflict", `You are not linked to any member in ${group.name}.`));
+  yield* writeOrFail("node.batch", { calls: mine.map((m) => ({ action: "node.update", input: { id: m.id, unsetProps: [{ field: KITTY_FIELDS.personId }] } })) });
+  return { groupId: group.id, memberIds: mine.map((m) => m.id), unclaimed: true };
 });
 
 export default definePlugin({
@@ -1480,6 +1522,34 @@ export default definePlugin({
             inputSchema: WhoamiInputSchema,
             outputSchema: AnyOutputSchema,
             effect: whoamiEffect,
+          }),
+        ),
+        ctx.contribute(
+          ActionPoint,
+          provideAction({
+            id: "claim",
+            title: "Claim a Kitty member as yourself",
+            description:
+              "Link the signed-in person (from currentPerson()) to an unclaimed #kitty-member in a group, or create a new member linked to them when memberId is omitted.",
+            mode: { kind: "write" },
+            callers: CLAIM_CALLERS,
+            inputSchema: ClaimInputSchema,
+            outputSchema: AnyOutputSchema,
+            effect: claimEffect,
+          }),
+        ),
+        ctx.contribute(
+          ActionPoint,
+          provideAction({
+            id: "unclaim",
+            title: "Unlink yourself from a Kitty member",
+            description:
+              "Remove the signed-in person's link (kitty.f.personId) from their own #kitty-member in a group.",
+            mode: { kind: "write" },
+            callers: CLAIM_CALLERS,
+            inputSchema: UnclaimInputSchema,
+            outputSchema: AnyOutputSchema,
+            effect: unclaimEffect,
           }),
         ),
       ],

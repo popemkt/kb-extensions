@@ -6,6 +6,8 @@ import {
 } from "../../extensions/kitty/kitty/ai.ts";
 import {
   applyClarificationToDraft,
+  matchExplicitPayer,
+  mentionsSelf,
   parseEditProposalRules,
   parseExpenseRules,
 } from "../../extensions/kitty/kitty/parser.ts";
@@ -100,6 +102,32 @@ describe("Kitty rules-first expense parser", () => {
     const res = parseExpenseRules("dinner with everyone", CTX);
     expect(res.draft).toBeNull();
     expect(res.question).toBe("How much was it?");
+  });
+});
+
+describe("Kitty reads Vietnamese words whole", () => {
+  const members: readonly KittyMember[] = ["Alex", "Đạt", "Mỹ"].map((name) => ({ id: name, name, personId: null, payHandle: null }));
+  const ctx = { ...CTX, members, callerMemberId: "Alex" };
+  const sharesOf = (text: string) => parseExpenseRules(text, ctx).draft?.shares.map((s) => s.memberId);
+
+  test("a letter inside a word is no word for yourself", () => {
+    for (const text of ["Sam paid 12 for xôi", "Sam paid 12 in Hội An", "Sam paid 12 for bữa tối"]) expect(mentionsSelf(text, true)).toBe(false);
+    for (const text of ["I paid", "split with me", "I’m in", "for you"]) expect(mentionsSelf(text, true)).toBe(true);
+    expect(mentionsSelf("can you show it", false)).toBe(false);
+  });
+
+  test("names are found as payer, in the split, in an answer and in an edit; the description stays whole", () => {
+    expect(matchExplicitPayer("Đạt paid 12 for lunch", members)?.payerId).toBe("Đạt");
+    expect(matchExplicitPayer("lunch 12 paid by Mỹ", members)?.payerId).toBe("Mỹ");
+    expect(sharesOf("12 lunch except Mỹ")).toEqual(["Alex", "Đạt"]);
+    expect(sharesOf("12 lunch 2:1 Đạt/Mỹ")).toEqual(["Đạt", "Mỹ"]);
+    expect(parseExpenseRules("Đạt paid 12 for xôi", ctx).draft?.description).toBe("Xôi");
+
+    const draft = parseExpenseRules("12 lunch", ctx).draft!;
+    expect(applyClarificationToDraft(draft, "Đạt and Mỹ", ctx).shares.map((s) => s.memberId)).toEqual(["Đạt", "Mỹ"]);
+    const expense = { ...draft, id: "e.1", kind: "expense", status: "confirmed", voided: false, edits: [] } as unknown as KittyExpense;
+    expect(parseEditProposalRules("Đạt wasn't there", expense, members, "EUR", "Alex")?.patch.shares?.map((s) => s.memberId)).toEqual(["Alex", "Mỹ"]);
+    expect(parseEditProposalRules("paid by Mỹ", expense, members, "EUR", "Alex")?.patch.payerId).toBe("Mỹ");
   });
 });
 

@@ -79,9 +79,17 @@ export function detectCategory(text: string): ExpenseCategory {
   return "Other";
 }
 
-function escapeRegExp(s: string): string {
-  return s.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+/** A regex group (flag `u`) for whole words. `\b` knows only ASCII: to it, "xôi" ends in the word "i" and "Đạt" starts at the "t". */
+const wholeWord = (words: string): string => `(?<![\\p{L}\\p{M}\\p{N}_])(${words})(?![\\p{L}\\p{M}\\p{N}_])`;
+
+/** The same for names as they are written, the longest first; it never matches when there are none. */
+const anyName = (names: Iterable<string>): string => {
+  const longestFirst = [...names].sort((a, b) => b.length - a.length);
+  return wholeWord(longestFirst.map((n) => n.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") || "(?!)");
+};
+
+export const mentionsSelf = (text: string, includeYou: boolean): boolean =>
+  new RegExp(wholeWord(includeYou ? "i|me|my|myself|you" : "i|me|my|myself"), "iu").test(text);
 
 function memberAliases(
   members: readonly KittyMember[],
@@ -142,11 +150,8 @@ function findMentionedMembers(
   aliases: ReadonlyMap<string, NodeId>,
   includeSelfWords: boolean,
 ): NodeId[] {
-  const keys = [...aliases.keys()]
-    .filter((k) => includeSelfWords || (k !== "i" && k !== "my" && k !== "myself"))
-    .sort((a, b) => b.length - a.length);
-  if (keys.length === 0) return [];
-  const re = new RegExp(`\\b(${keys.map(escapeRegExp).join("|")})\\b`, "gi");
+  const keys = [...aliases.keys()].filter((k) => includeSelfWords || (k !== "i" && k !== "my" && k !== "myself"));
+  const re = new RegExp(anyName(keys), "giu");
   const found: NodeId[] = [];
   for (const match of fragment.matchAll(re)) {
     const word = match[1]?.toLowerCase();
@@ -165,11 +170,11 @@ export function matchExplicitPayer(
   callerMemberId: NodeId | null = null,
 ): { readonly payerId: NodeId; readonly matched: string } | null {
   const aliases = memberAliases(members, callerMemberId);
-  const keys = [...aliases.keys()].filter((k) => k !== "my" && k !== "myself").sort((a, b) => b.length - a.length);
-  if (keys.length === 0) return null;
-  const pat = keys.map(escapeRegExp).join("|");
+  const name = anyName([...aliases.keys()].filter((k) => k !== "my" && k !== "myself"));
   const norm = low.toLowerCase().replaceAll(/[’‘]/g, "'");
-  const pm = norm.match(new RegExp(`\\b(${pat})\\s+(?:paid|got|covered|bought|fronted|paying)\\b`, "i")) ?? norm.match(new RegExp(`\\bpaid\\s+by\\s+(${pat})\\b`, "i"));
+  const pm =
+    norm.match(new RegExp(`${name}\\s+(?:paid|got|covered|bought|fronted|paying)\\b`, "iu")) ??
+    norm.match(new RegExp(`\\bpaid\\s+by\\s+${name}`, "iu"));
   const payerId = pm?.[1] ? aliases.get(pm[1].toLowerCase()) : undefined;
   return payerId !== undefined && pm ? { payerId, matched: pm[0] } : null;
 }
@@ -187,8 +192,7 @@ export function parseExpenseRules(rawText: string, ctx: ParseExpenseContext): Ru
   if (parsedAmount === null) return { draft: null, confident: false, question: "How much was it?", doubtfulFields: ["amount"] };
 
   const aliases = memberAliases(ctx.members, ctx.callerMemberId);
-  const nonSelfKeys = [...aliases.keys()].filter((k) => k !== "my" && k !== "myself").sort((a, b) => b.length - a.length);
-  const namePattern = nonSelfKeys.map(escapeRegExp).join("|");
+  const name = anyName([...aliases.keys()].filter((k) => k !== "my" && k !== "myself"));
   const low = text.toLowerCase().replaceAll(/[’‘]/g, "'");
   const explicitPayer = matchExplicitPayer(low, ctx.members, ctx.callerMemberId);
   const payerId = explicitPayer?.payerId ?? ctx.callerMemberId;
@@ -200,10 +204,10 @@ export function parseExpenseRules(rawText: string, ctx: ParseExpenseContext): Ru
   let splitMode: SplitMode = "equal";
   let weightedParticipants: { readonly memberId: NodeId; readonly weight: number }[] | null = null;
 
-  if (namePattern.length > 0) {
+  if (aliases.size > 0) {
     const ratioRe = new RegExp(
-      `\\b(\\d+(?:\\.\\d+)?)\\s*[:/]\\s*(\\d+(?:\\.\\d+)?)(?:\\s*[:/]\\s*(\\d+(?:\\.\\d+)?))?\\s+(?:between\\s+)?(${namePattern})\\s*(?:/|and|,|&)\\s*(${namePattern})(?:\\s*(?:/|and|,|&)\\s*(${namePattern}))?\\b`,
-      "i",
+      `\\b(\\d+(?:\\.\\d+)?)\\s*[:/]\\s*(\\d+(?:\\.\\d+)?)(?:\\s*[:/]\\s*(\\d+(?:\\.\\d+)?))?\\s+(?:between\\s+)?${name}\\s*(?:/|and|,|&)\\s*${name}(?:\\s*(?:/|and|,|&)\\s*${name})?`,
+      "iu",
     );
     const rm = rest.match(ratioRe);
     if (rm && rm[1] && rm[2] && rm[4] && rm[5]) {
@@ -285,18 +289,13 @@ export function parseExpenseRules(rawText: string, ctx: ParseExpenseContext): Ru
       : computeEqualShares(amount, participants, payerId);
 
   // Clean description
-  const memberNameStrip =
-    nonSelfKeys.length > 0 ? new RegExp(`\\b(?:${nonSelfKeys.map(escapeRegExp).join("|")})\\b`, "gi") : null;
   let desc = text
     .replace(/[€$£¥₫₩฿₹]/g, " ")
     .replace(parsedAmount.token, " ")
-    .replace(/\b\d+(?:\.\d+)?\s*[:/]\s*\d+(?:\.\d+)?(?:\s*[:/]\s*\d+(?:\.\d+)?)?\b/g, " ");
-  if (memberNameStrip !== null) {
-    desc = desc.replace(memberNameStrip, " ");
-  }
-  desc = desc
+    .replace(/\b\d+(?:\.\d+)?\s*[:/]\s*\d+(?:\.\d+)?(?:\s*[:/]\s*\d+(?:\.\d+)?)?\b/g, " ")
+    .replace(new RegExp(name, "giu"), " ")
     .replace(
-      /\b(me|i|my|myself|you|paid|pays|pay|paying|by|for|with|the|and|split|between|except|but\s+not|without|excluding|minus|everyone|all|of|us|eur|euros?|usd|dollars?|gbp|pounds?|jpy|yen|chf|cad|aud|got|covered|bought|fronted|equally|evenly|on|a|an|just)\b/gi,
+      new RegExp(wholeWord("me|i|my|myself|you|paid|pays|pay|paying|by|for|with|the|and|split|between|except|but\\s+not|without|excluding|minus|everyone|all|of|us|eur|euros?|usd|dollars?|gbp|pounds?|jpy|yen|chf|cad|aud|got|covered|bought|fronted|equally|evenly|on|a|an|just"), "giu"),
       " ",
     )
     .replace(/[,.;:]+/g, " ")
@@ -395,17 +394,16 @@ export function applyClarificationToDraft(
   }
 
   // Check for payer mention
-  const nonSelfKeys = [...aliases.keys()].sort((a, b) => b.length - a.length);
-  if (nonSelfKeys.length > 0) {
-    const pRe = new RegExp(`\\b(${nonSelfKeys.map(escapeRegExp).join("|")})\\s+paid\\b`, "i");
-    const pm = low.match(pRe);
+  const name = anyName(aliases.keys());
+  if (aliases.size > 0) {
+    const pm = low.match(new RegExp(`${name}\\s+paid\\b`, "iu"));
     if (pm?.[1]) {
       const id = aliases.get(pm[1].toLowerCase());
       if (id !== undefined) payerId = id;
     }
     const ratioRe = new RegExp(
-      `\\b(\\d+(?:\\.\\d+)?)\\s*[:/]\\s*(\\d+(?:\\.\\d+)?)\\s+(${nonSelfKeys.map(escapeRegExp).join("|")})\\s*(?:/|and|,)\\s*(${nonSelfKeys.map(escapeRegExp).join("|")})\\b`,
-      "i",
+      `\\b(\\d+(?:\\.\\d+)?)\\s*[:/]\\s*(\\d+(?:\\.\\d+)?)\\s+${name}\\s*(?:/|and|,)\\s*${name}`,
+      "iu",
     );
     const rm = low.match(ratioRe);
     if (rm && rm[1] && rm[2] && rm[3] && rm[4]) {
@@ -423,11 +421,8 @@ export function applyClarificationToDraft(
 
   // If previous description was generic "Expense", try taking non-member words as description
   if (description === "Expense") {
-    let cleaned = answer;
-    if (nonSelfKeys.length > 0) {
-      cleaned = cleaned.replace(new RegExp(`\\b(?:${nonSelfKeys.map(escapeRegExp).join("|")})\\b`, "gi"), " ");
-    }
-    cleaned = cleaned
+    const cleaned = answer
+      .replace(new RegExp(name, "giu"), " ")
       .replace(/\b(everyone|all|of|us|except|without|for|with|and|paid|just|only)\b/gi, " ")
       .replace(/[,.;:]+/g, " ")
       .replace(/\s+/g, " ")
@@ -502,8 +497,7 @@ export function parseEditProposalRules(
     };
   }
 
-  const nameKeys = [...aliases.keys()].sort((a, b) => b.length - a.length);
-  const P = nameKeys.length > 0 ? `(${nameKeys.map(escapeRegExp).join("|")})` : "";
+  const name = anyName(aliases.keys());
 
   const changes: KittyEditChange[] = [];
   const patch: {
@@ -519,10 +513,10 @@ export function parseEditProposalRules(
   let nextShares: { memberId: NodeId; weight: number }[] | null = null;
   let ratioMatched = false;
 
-  if (P.length > 0) {
+  if (aliases.size > 0) {
     const ratioRe = new RegExp(
-      `(\\d+(?:\\.\\d+)?)\\s*[:/]\\s*(\\d+(?:\\.\\d+)?)(?:\\s*[:/]\\s*(\\d+(?:\\.\\d+)?))?\\s+${P}\\s*(?:/|and|,|&)\\s*${P}(?:\\s*(?:/|and|,|&)\\s*${P})?`,
-      "i",
+      `(\\d+(?:\\.\\d+)?)\\s*[:/]\\s*(\\d+(?:\\.\\d+)?)(?:\\s*[:/]\\s*(\\d+(?:\\.\\d+)?))?\\s+${name}\\s*(?:/|and|,|&)\\s*${name}(?:\\s*(?:/|and|,|&)\\s*${name})?`,
+      "iu",
     );
     const rm = low.match(ratioRe);
     if (rm && rm[1] && rm[2] && rm[4] && rm[5]) {
@@ -565,19 +559,19 @@ export function parseEditProposalRules(
       };
 
       for (const m of low.matchAll(
-        new RegExp(`\\b${P}\\s+(?:wasn't|was not|weren't|didn't|did not|left|skipped|not there)\\b`, "gi"),
+        new RegExp(`${name}\\s+(?:wasn't|was not|weren't|didn't|did not|left|skipped|not there)\\b`, "giu"),
       )) {
         if (m[1]) drop(m[1]);
       }
       for (const m of low.matchAll(
-        new RegExp(`\\b(?:without|except|not|take out|exclude|remove|drop)\\s+${P}\\b`, "gi"),
+        new RegExp(`\\b(?:without|except|not|take out|exclude|remove|drop)\\s+${name}`, "giu"),
       )) {
         if (m[1]) drop(m[1]);
       }
-      for (const m of low.matchAll(new RegExp(`\\b(?:add|include|plus)\\s+${P}\\b`, "gi"))) {
+      for (const m of low.matchAll(new RegExp(`\\b(?:add|include|plus)\\s+${name}`, "giu"))) {
         if (m[1]) add(m[1]);
       }
-      for (const m of low.matchAll(new RegExp(`\\b${P}\\s+(?:was there|joined|too|was in)\\b`, "gi"))) {
+      for (const m of low.matchAll(new RegExp(`${name}\\s+(?:was there|joined|too|was in)\\b`, "giu"))) {
         if (m[1]) add(m[1]);
       }
       if (/\b(split|share)\s+(?:it\s+)?(?:evenly|equally)\b|\beveryone\b/.test(low)) {
@@ -606,10 +600,10 @@ export function parseEditProposalRules(
   }
 
   // Payer change
-  if (P.length > 0) {
+  if (aliases.size > 0) {
     const pm =
-      low.match(new RegExp(`\\b${P}\\s+paid\\b`, "i")) ??
-      low.match(new RegExp(`\\bpaid\\s+by\\s+${P}\\b`, "i"));
+      low.match(new RegExp(`${name}\\s+paid\\b`, "iu")) ??
+      low.match(new RegExp(`\\bpaid\\s+by\\s+${name}`, "iu"));
     if (pm?.[1]) {
       const newPayer = aliases.get(pm[1].toLowerCase());
       if (newPayer !== undefined && newPayer !== expense.payerId) {

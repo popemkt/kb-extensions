@@ -35,7 +35,7 @@ Installing never trusts an extension, and an untrusted extension runs no code an
 
 ## Shared server and identity
 
-In v1, a group shares one kb store hosted behind `tailscale serve` (or another configured kb identity provider, see kb's `docs/identity-providers.md`). Each request carries a verified person via `currentPerson()`. On a group page, when no member matches you yet, Kitty shows **"Which one is you?"** so you can claim an unclaimed `#kitty-member` (storing `person.id`) or add yourself via **"Someone new"**, and **"Not me"** removes your own link. On a local `kb ui` without a configured identity provider (`provider: "local"`), Kitty treats the session as having no cross-device identity, hides the prompt, refuses `claim`/`unclaim`, and keeps its existing fallback behaviour.
+In v1, a group shares one kb store hosted behind `tailscale serve` (or another configured kb identity provider, see kb's `docs/identity-providers.md`). Each request carries a verified person via `currentPerson()`. On a group page, Kitty shows **"Which one is you?"** until you claim an unclaimed `#kitty-member` (storing `person.id`) or add yourself via **"Someone new"**; a member with the same name as you is not enough. **"Not me"** removes your own link and brings the question back. On a local `kb ui` without a configured identity provider (`provider: "local"`), Kitty treats the session as having no cross-device identity, hides the prompt, refuses `claim`/`unclaim`, and goes by name, then by the first member.
 
 ## AI-off and offline behaviour
 

@@ -202,10 +202,9 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         whoamiRes.status === "succeeded"
           ? (whoamiRes.output as { readonly person?: Person | null; readonly member?: KittyMember | null } | null)
           : null;
-      const known = isKnownPerson(w?.person) ? w.person : null;
+      const known = isKnownPerson(w?.person);
       const callerMemberId = callerMemberIdFor(w?.person, w?.member, members);
-      const claimedSelfMemberId =
-        known !== null && w?.member?.personId === known.id ? w.member.id : null;
+      const claimedSelfMemberId = known ? callerMemberId : null;
 
       setState({
         group,
@@ -213,7 +212,7 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         expenses,
         callerMemberId,
         claimedSelfMemberId,
-        showClaimLine: known !== null && w?.member == null,
+        showClaimLine: known && callerMemberId === null,
         loading: false,
       });
     })();

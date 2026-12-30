@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { parseAiDraftReply } from "../../extensions/kitty/kitty/ai.ts";
 import { KITTY_FIELDS, type KittyMember } from "../../extensions/kitty/kitty/model.ts";
+import { parseExpenseRules } from "../../extensions/kitty/kitty/parser.ts";
 import { mentionsUnresolvedSelf, parseSearchQuery } from "../../extensions/kitty/kitty/search.ts";
 import { ANA_LOGIN, openKittyStore, type KittyTestStore } from "./kb-harness.ts";
 
@@ -16,6 +17,7 @@ describe("createdBy empty when unmatched & self-references without a member (rea
   let store: KittyTestStore;
   let localStore: KittyTestStore;
   let aiCalls = 0;
+  let aiShares = ["Alex"];
 
   beforeAll(async () => {
     [store, localStore] = await Promise.all([
@@ -27,7 +29,7 @@ describe("createdBy empty when unmatched & self-references without a member (rea
             amount: 12,
             currency: "EUR",
             payer: "Alex",
-            shares: [{ member: "Alex", weight: 1 }],
+            shares: aiShares.map((member) => ({ member, weight: 1 })),
           });
         },
       }),
@@ -80,6 +82,7 @@ describe("createdBy empty when unmatched & self-references without a member (rea
       { groupId: "g.stuff", text: "I paid 12 for dinner" },
       { groupId: "g.stuff", text: "12 for dinner" },
       { groupId: "g.stuff", text: "Sam paid 12 for dinner split with me" },
+      { groupId: "g.stuff", text: "Sam paid 12 for dinner split with you" },
       { groupId: "g.stuff", receiptAsset: "assets/receipt.jpg", via: "scan" },
     ]) {
       const res = await store.call(ANA_LOGIN, "ext.kitty.draft", input);
@@ -118,6 +121,32 @@ describe("createdBy empty when unmatched & self-references without a member (rea
 
     // Unclaim for subsequent tests
     expect((await store.call(ANA_LOGIN, "ext.kitty.unclaim", { groupId: "g.stuff" })).status).toBe("succeeded");
+  });
+
+  test("unlinked person: a self-word in the answer to Kitty's question gives who, not a split without them", async () => {
+    const previousDraft = parseExpenseRules("Sam paid 12 for dinner, split", {
+      groupId: "g.stuff",
+      members: MEMBERS,
+      baseCurrency: "EUR",
+      callerMemberId: null,
+      today: "2026-12-30",
+    }).draft;
+    const answer = async (clarification: string) =>
+      (await store.call(ANA_LOGIN, "ext.kitty.draft", { groupId: "g.stuff", text: "Sam paid 12 for dinner, split", clarification, previousDraft }))
+        .output as { kind: string; draft?: { shares: { memberId: string }[] } };
+    for (const said of ["me and Sam", "just me", "I paid", "you and Sam"]) expect((await answer(said)).kind).toBe("who");
+    expect((await answer("Alex and Sam")).draft?.shares.map((s) => s.memberId)).toEqual(["m.alex", "m.sam"]);
+
+    expect((await store.call(ANA_LOGIN, "ext.kitty.claim", { groupId: "g.stuff", memberId: "m.alex" })).status).toBe("succeeded");
+    expect((await answer("me and Sam")).draft?.shares.map((s) => s.memberId)).toEqual(["m.alex", "m.sam"]);
+    expect((await store.call(ANA_LOGIN, "ext.kitty.unclaim", { groupId: "g.stuff" })).status).toBe("succeeded");
+  });
+
+  test("unlinked person: an AI split that says 'me' gives who from the action", async () => {
+    aiShares = ["me", "Sam"];
+    const res = await store.call(ANA_LOGIN, "ext.kitty.draft", { groupId: "g.stuff", text: "Sam paid 12 for dinner, split" });
+    aiShares = ["Alex"];
+    expect((res.output as { kind: string; aiUsed: boolean })).toMatchObject({ kind: "who", aiUsed: true });
   });
 
   test("unlinked person: AI reply with payer 'me', empty payer, or 'me' in shares produces no draft and signals who", () => {

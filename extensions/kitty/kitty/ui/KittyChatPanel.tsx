@@ -172,13 +172,11 @@ export function KittyChatPanel({
         ...(pendingQuestion.partialDraft ? { previousDraft: pendingQuestion.partialDraft } : {}),
       });
       setBusyLabel(null);
+      const out = receipt.status === "succeeded" ? (receipt.output as DraftOut) : null;
+      if (out?.kind === "who") return showWho(out.message, raw); // the question stays open
       setPendingQuestion(null);
-      if (receipt.status !== "succeeded") {
-        pushMsg({ kind: "agent", text: receipt.message });
-        return;
-      }
-      const out = receipt.output as { readonly kind?: string; readonly draft?: ExpenseDraft };
-      if (out.draft) {
+      if (receipt.status !== "succeeded") return pushMsg({ kind: "agent", text: receipt.message });
+      if (out?.draft) {
         setDraft(out.draft);
       } else {
         pushMsg({ kind: "agent", text: "Could not draft from that. Try naming the amount and item." });

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { KITTY_REFUSAL_PREFIX } from "../../extensions/kitty/kitty/guard.ts";
+import { matchMemberForPerson } from "../../extensions/kitty/kitty/identity.ts";
 import { KITTY_FIELDS, KITTY_TAGS } from "../../extensions/kitty/kitty/model.ts";
 import {
   ANA_ID,
@@ -75,6 +76,20 @@ describe("Kitty claim, unclaim, concurrency, and guard rules (real kb)", () => {
 
     // Clean up winner
     expect((await store.call(winnerLogin, "ext.kitty.unclaim", { groupId: "g.stuff" })).status).toBe("succeeded");
+  });
+
+  test("Someone new, then Not me: you are nobody again, though the member has your kb name", async () => {
+    const claimed = await store.call(ANA_LOGIN, "ext.kitty.claim", { groupId: "g.stuff" });
+    const { memberId, memberName } = claimed.output as { memberId: string; memberName: string };
+    expect(memberName).toBe("Ana Silva");
+    expect((await store.call(ANA_LOGIN, "ext.kitty.unclaim", { groupId: "g.stuff" })).status).toBe("succeeded");
+
+    const who = await store.call(ANA_LOGIN, "ext.kitty.whoami", { groupId: "g.stuff" });
+    expect((who.output as { member: unknown }).member).toBeNull();
+    const draft = await store.call(ANA_LOGIN, "ext.kitty.draft", { groupId: "g.stuff", text: "I paid 12 for dinner" });
+    expect((draft.output as { kind: string }).kind).toBe("who");
+
+    expect((await store.call(ANA_LOGIN, "node.delete", { id: memberId })).status).toBe("succeeded");
   });
 
   test("agent caller is refused on claim and unclaim", async () => {
@@ -164,6 +179,11 @@ describe("Kitty claim, unclaim, concurrency, and guard rules (real kb)", () => {
     });
     expect(forgedNew.status).toBe("failed");
 
+    // Only a real node.putBack may bring a link back, not another call that carries its input
+    const props = { [F.personId]: [{ t: "str", v: ANA_ID }] };
+    const input = { id: "m.forged", text: "Forged", parent: null, props: [{ field: F.personId, value: { t: "str", v: ANA_ID } }], nodes: [{ id: "m.forged", props }] };
+    expect((await store.call(BO_LOGIN, "node.batch", { calls: [{ action: "node.add", input }] })).status).toBe("failed");
+
     expect((await store.call(ANA_LOGIN, "node.add", { id: "m.temp", text: "Temp", parent: null, tags: [T.member] })).status).toBe("succeeded");
     expect((await store.call(ANA_LOGIN, "node.update", { id: "m.temp", setProps: [{ field: F.personId, value: { t: "str", v: ANA_ID } }] })).status).toBe("succeeded");
     expect((await store.call(BO_LOGIN, "node.delete", { id: "m.temp" })).status).toBe("succeeded");
@@ -209,6 +229,14 @@ describe("Kitty claim, unclaim, concurrency, and guard rules (real kb)", () => {
     const whoAfter = await store.call(ANA_LOGIN, "ext.kitty.whoami", { groupId: "g.stuff" });
     expect((whoAfter.output as { member: unknown }).member).toBeNull();
   });
+});
+
+test("a local kb goes by name, also for a member somebody has claimed", () => {
+  const members = [
+    { id: "m.alex", name: "Alex", personId: null, payHandle: null },
+    { id: "m.hoang", name: "Hoang", personId: "tailscale:hoang@github", payHandle: null },
+  ];
+  expect(matchMemberForPerson({ id: "local:hoang", name: "Hoang", provider: "local" }, members)?.id).toBe("m.hoang");
 });
 
 describe("Local kb without identity provider (real kb)", () => {

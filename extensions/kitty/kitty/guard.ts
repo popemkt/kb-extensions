@@ -70,16 +70,12 @@ const personIdChanged = (before: NodeLike | undefined, after: NodeLike | undefin
 /** Put-back node id -> serialized `kitty.f.personId` from top-level or batched `node.putBack`. */
 function putBackPersonIds(call: CommitCall): ReadonlyMap<NodeId, string> {
   const out = new Map<NodeId, string>();
-  const raw = call.invocation.input as { readonly nodes?: unknown; readonly calls?: unknown } | null;
-  const inputs =
-    call.action.id === "node.putBack"
-      ? [raw]
-      : call.action.id === "node.batch" && Array.isArray(raw?.calls)
-        ? raw.calls.filter((c): c is { action: string; input?: { nodes?: unknown } } => c?.action === "node.putBack").map((c) => c.input)
-        : [];
-  for (const inp of inputs) {
-    if (!Array.isArray(inp?.nodes)) continue;
-    for (const n of inp.nodes as readonly { id?: unknown; props?: Record<NodeId, PropValue[]> }[]) {
+  type Call = { readonly action?: string; readonly input?: { readonly nodes?: unknown; readonly calls?: unknown } | null };
+  const top = { action: call.action.id, input: call.invocation.input } as Call;
+  const batched = top.action === "node.batch" ? top.input?.calls : undefined;
+  for (const c of [top, ...(Array.isArray(batched) ? (batched as readonly (Call | null)[]) : [])]) {
+    if (c?.action !== "node.putBack" || !Array.isArray(c.input?.nodes)) continue;
+    for (const n of c.input.nodes as readonly { id?: unknown; props?: Record<NodeId, PropValue[]> }[]) {
       if (typeof n?.id === "string") out.set(n.id, JSON.stringify(n.props?.[KITTY_FIELDS.personId] ?? []));
     }
   }

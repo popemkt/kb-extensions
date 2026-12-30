@@ -39,7 +39,6 @@ import {
   displayPersonId,
   isKnownPerson,
   matchMemberForPerson,
-  mentionsSelf,
 } from "./kitty/identity.ts";
 import {
   boolPropOf,
@@ -65,6 +64,7 @@ import {
 import {
   applyClarificationToDraft,
   matchExplicitPayer,
+  mentionsSelf,
   parseEditProposalRules,
   parseExpenseRules,
 } from "./kitty/parser.ts";
@@ -563,6 +563,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   }
 
   // 3. Re-parsing with a single clarification answer (never asks a second question)
+  if (callerMemberId === null && mentionsSelf(input.clarification ?? "", true)) return whoReply();
   if (input.clarification !== undefined && input.previousDraft !== undefined && typeof input.previousDraft === "object" && input.previousDraft !== null) {
     const prev = input.previousDraft as ExpenseDraft;
     const updated = applyClarificationToDraft(prev, input.clarification, {
@@ -582,8 +583,9 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   const hasPhoto = typeof input.receiptAsset === "string" && input.receiptAsset.length > 0;
   const rawText = input.text?.trim() ?? "";
   const hasReceiptText = Boolean(input.receiptText?.trim());
-  if (callerMemberId === null && (hasPhoto || rawText.length > 0 || hasReceiptText) && (mentionsSelf(rawText, true) || matchExplicitPayer(rawText, members) === null)) {
-    return whoReply();
+  if (callerMemberId === null && (hasPhoto || hasReceiptText || rawText.length > 0)) {
+    const namesPayer = matchExplicitPayer(rawText, members) !== null;
+    if (!namesPayer || mentionsSelf(rawText, true)) return whoReply();
   }
 
   // 4. Rules first for typed text (when no receipt photo is attached)
@@ -1349,10 +1351,12 @@ const claimEffect = Effect.fn("ext.kitty.claim")(function* (input: { readonly gr
     if (existingMine !== undefined) return yield* Effect.fail(coded("conflict", `You are already linked to ${existingMine.name} in ${group.name}.`));
     const memberId = makeKittyNodeId("mem");
     const memberName = person.name.trim() || displayPersonId(person.id);
+    const link = { field: KITTY_FIELDS.personId, value: { t: "str", v: person.id } };
+    const inGroup = { field: KITTY_FIELDS.members, value: { t: "ref", v: memberId } };
     yield* writeOrFail("node.batch", {
       calls: [
-        { action: "node.add", input: { id: memberId, text: memberName, parent: null, tags: [KITTY_TAGS.member], props: [{ field: KITTY_FIELDS.personId, value: { t: "str", v: person.id } }] } },
-        { action: "node.update", input: { id: group.id, setProps: [{ field: KITTY_FIELDS.members, value: { t: "ref", v: memberId } }] } },
+        { action: "node.add", input: { id: memberId, text: memberName, parent: null, tags: [KITTY_TAGS.member], props: [link] } },
+        { action: "node.update", input: { id: group.id, setProps: [inGroup] } },
       ],
     });
     return { groupId: group.id, memberId, memberName, personId: person.id, created: true };

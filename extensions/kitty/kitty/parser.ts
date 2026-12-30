@@ -1,4 +1,5 @@
 import type { NodeId } from "kb-ext-sdk";
+import { UNKNOWN_PAYER_QUESTION, UNKNOWN_SELF_MESSAGE } from "./identity.ts";
 import {
   computeEqualShares,
   computeWeightedShares,
@@ -88,13 +89,12 @@ function memberAliases(
   callerMemberId: NodeId | null,
 ): Map<string, NodeId> {
   const map = new Map<string, NodeId>();
-  const selfId = callerMemberId ?? members[0]?.id ?? null;
-  if (selfId !== null) {
-    map.set("me", selfId);
-    map.set("i", selfId);
-    map.set("my", selfId);
-    map.set("myself", selfId);
-    map.set("you", selfId);
+  if (callerMemberId !== null) {
+    map.set("me", callerMemberId);
+    map.set("i", callerMemberId);
+    map.set("my", callerMemberId);
+    map.set("myself", callerMemberId);
+    map.set("you", callerMemberId);
   }
   for (const m of members) {
     const full = m.name.trim().toLowerCase();
@@ -168,8 +168,7 @@ function findMentionedMembers(
 export function parseExpenseRules(rawText: string, ctx: ParseExpenseContext): RulesParseResult {
   const text = rawText.trim();
   const allMemberIds = ctx.members.map((m) => m.id);
-  const fallbackPayer = ctx.callerMemberId ?? allMemberIds[0];
-  if (fallbackPayer === undefined) {
+  if (allMemberIds.length === 0) {
     return {
       draft: null,
       confident: false,
@@ -196,7 +195,7 @@ export function parseExpenseRules(rawText: string, ctx: ParseExpenseContext): Ru
 
   const low = text.toLowerCase().replaceAll(/[’‘]/g, "'");
   let rest = low;
-  let payerId: NodeId = fallbackPayer;
+  let payerId: NodeId | null = ctx.callerMemberId;
   let payerExplicit = false;
 
   if (namePattern.length > 0) {
@@ -214,6 +213,18 @@ export function parseExpenseRules(rawText: string, ctx: ParseExpenseContext): Ru
         rest = low.replace(pm[0], " ");
       }
     }
+  }
+
+  if (payerId === null) {
+    return { draft: null, confident: false, question: UNKNOWN_PAYER_QUESTION, doubtfulFields: ["payer"] };
+  }
+  if (ctx.callerMemberId === null && /\b(?:me|myself)\b/i.test(rest)) {
+    return {
+      draft: null,
+      confident: false,
+      question: `${UNKNOWN_SELF_MESSAGE} Name who was in, or tap which one is you first.`,
+      doubtfulFields: ["shares"],
+    };
   }
 
   // Check for explicit weighted split like "2:1 Ana/Bo" or "60/40 Ana and Bo"

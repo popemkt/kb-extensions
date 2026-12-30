@@ -1,4 +1,5 @@
 import type { NodeId } from "kb-ext-sdk";
+import { UNKNOWN_PAYER_QUESTION, UNKNOWN_SELF_MESSAGE } from "./identity.ts";
 import { computeWeightedShares, convertMinorUnits, toMinorUnits } from "./money.ts";
 import {
   KITTY_CATEGORIES,
@@ -88,6 +89,9 @@ export function buildDraftPrompt(args: {
   return { system, message: parts.join("\n\n") };
 }
 
+const isSelfWord = (raw: unknown): boolean =>
+  typeof raw === "string" && /^(?:me|i|you|myself)$/.test(raw.trim().toLowerCase());
+
 function resolveMemberByName(
   rawName: unknown,
   members: readonly KittyMember[],
@@ -95,9 +99,8 @@ function resolveMemberByName(
 ): NodeId | undefined {
   if (typeof rawName !== "string") return undefined;
   const low = rawName.trim().toLowerCase();
-  if (low === "me" || low === "i" || low === "you") {
-    return callerMemberId ?? members[0]?.id;
-  }
+  if (!low) return undefined;
+  if (isSelfWord(low)) return callerMemberId ?? undefined;
   return (
     members.find((m) => m.name.toLowerCase() === low)?.id ??
     members.find((m) => m.name.toLowerCase().startsWith(low))?.id
@@ -150,8 +153,8 @@ export function parseAiDraftReply(
   const payerId =
     resolveMemberByName(obj["payer"], args.members, args.callerMemberId) ??
     args.callerMemberId ??
-    args.members[0]?.id;
-  if (payerId === undefined) return { draft: null, question: null };
+    undefined;
+  if (payerId === undefined) return { draft: null, question: UNKNOWN_PAYER_QUESTION };
 
   const rawShares = Array.isArray(obj["shares"]) ? obj["shares"] : [];
   const parsedWeights: { memberId: NodeId; weight: number }[] = [];
@@ -159,6 +162,9 @@ export function parseAiDraftReply(
   for (const item of rawShares) {
     if (typeof item !== "object" || item === null) continue;
     const rec = item as Record<string, unknown>;
+    if (args.callerMemberId === null && isSelfWord(rec["member"])) {
+      return { draft: null, question: UNKNOWN_SELF_MESSAGE };
+    }
     const memberId = resolveMemberByName(rec["member"], args.members, args.callerMemberId);
     const w = typeof rec["weight"] === "number" && rec["weight"] > 0 ? rec["weight"] : 1;
     if (memberId !== undefined && !seen.has(memberId)) {
@@ -242,6 +248,7 @@ export type AskQuerySpec =
   | { readonly kind: "balances" }
   | { readonly kind: "category_total"; readonly category: ExpenseCategory }
   | { readonly kind: "member_summary"; readonly memberId: NodeId }
+  | { readonly kind: "self_summary" }
   | { readonly kind: "expense_share"; readonly expenseId: NodeId }
   | { readonly kind: "group_summary" };
 
@@ -257,6 +264,9 @@ export function pickAskQueryByRules(
   const low = question.toLowerCase();
   if (scopedExpenseId !== null && /\b(this|it|my share|i owe|split)\b/.test(low)) {
     return { kind: "expense_share", expenseId: scopedExpenseId };
+  }
+  if (/\b(my share|involves me|involving me|do i owe|am i owed|my balance)\b/.test(low)) {
+    return { kind: "self_summary" };
   }
   if (/\b(owe|owes|settle|square|even|pay back|transfers?)\b/.test(low)) {
     return { kind: "settle_plan" };

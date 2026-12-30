@@ -87,7 +87,6 @@ export interface KittyGroupData {
   readonly members: readonly KittyMember[];
   readonly expenses: readonly KittyExpense[];
   readonly callerMemberId: NodeId | null;
-  readonly callerName: string | null;
   readonly claimedSelfMemberId: NodeId | null;
   readonly showClaimLine: boolean;
   readonly loading: boolean;
@@ -118,7 +117,6 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
     members: [],
     expenses: [],
     callerMemberId: null,
-    callerName: null,
     claimedSelfMemberId: null,
     showClaimLine: false,
     loading: Boolean(groupId),
@@ -147,7 +145,6 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         members: [],
         expenses: [],
         callerMemberId: null,
-        callerName: null,
         claimedSelfMemberId: null,
         showClaimLine: false,
         loading: false,
@@ -206,7 +203,6 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
           : null;
       const known = isKnownPerson(w?.person) ? w.person : null;
       const callerMemberId = callerMemberIdFor(w?.person, w?.member, members);
-      const callerName = w?.member?.name ?? w?.person?.name ?? members[0]?.name ?? null;
       const claimedSelfMemberId =
         known !== null && w?.member?.personId === known.id ? w.member.id : null;
 
@@ -215,7 +211,6 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         members,
         expenses,
         callerMemberId,
-        callerName,
         claimedSelfMemberId,
         showClaimLine: known !== null && w?.member == null,
         loading: false,

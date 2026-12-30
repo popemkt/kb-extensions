@@ -63,20 +63,28 @@ function refProp(node: NodeLike | undefined, fieldId: NodeId): NodeId | undefine
   return v?.t === "ref" ? v.v : undefined;
 }
 
-const refList = (node: NodeLike | undefined, fieldId: NodeId): NodeId[] =>
-  (node?.props[fieldId] ?? []).filter((v): v is { t: "ref"; v: NodeId } => v.t === "ref").map((v) => v.v);
-
 const personIdChanged = (before: NodeLike | undefined, after: NodeLike | undefined): boolean =>
   JSON.stringify(before?.props[KITTY_FIELDS.personId] ?? []) !==
   JSON.stringify(after?.props[KITTY_FIELDS.personId] ?? []);
 
-/** Whether a commit creates, edits, or clears `kitty.f.personId` on any `#kitty-member`. */
-export const commitTouchesMemberIdentity = (call: CommitCall): boolean =>
-  call.writes.some(
-    ({ before, after }) =>
-      (hasTag(before, KITTY_TAGS.member) || hasTag(after, KITTY_TAGS.member)) &&
-      personIdChanged(before, after),
-  );
+/** Put-back node id -> serialized `kitty.f.personId` from top-level or batched `node.putBack`. */
+function putBackPersonIds(call: CommitCall): ReadonlyMap<NodeId, string> {
+  const out = new Map<NodeId, string>();
+  const raw = call.invocation.input as { readonly nodes?: unknown; readonly calls?: unknown } | null;
+  const inputs =
+    call.action.id === "node.putBack"
+      ? [raw]
+      : call.action.id === "node.batch" && Array.isArray(raw?.calls)
+        ? raw.calls.filter((c): c is { action: string; input?: { nodes?: unknown } } => c?.action === "node.putBack").map((c) => c.input)
+        : [];
+  for (const inp of inputs) {
+    if (!Array.isArray(inp?.nodes)) continue;
+    for (const n of inp.nodes as readonly { id?: unknown; props?: Record<NodeId, PropValue[]> }[]) {
+      if (typeof n?.id === "string") out.set(n.id, JSON.stringify(n.props?.[KITTY_FIELDS.personId] ?? []));
+    }
+  }
+  return out;
+}
 
 function propsDiffer(
   before: NodeLike,
@@ -107,14 +115,11 @@ function propsDiffer(
  *    (including raw `kb set`) MUST include a newly created #kitty-edit child in the same transaction.
  * 5. Every confirmed #kitty-expense touched in the commit (or whose shares are touched)
  *    must have at least one #kitty-share child, and its shares must sum EXACTLY to its amount.
- * 6. #kitty-member person links (`kitty.f.personId`) can only be claimed/unclaimed by a known
- *    human caller through ext.kitty.claim / ext.kitty.unclaim, never overwriting or unlinking
- *    another person's link, and at most one member per person in each #kitty-group.
+ * 6. A `kitty.f.personId` link on any node is added, changed, or cleared only by the
+ *    acting human it names (one non-empty string). Deletions, `store.restore`, and
+ *    `node.putBack` (top-level or in `node.batch`, for nodes absent before) are exempt.
  */
-export function kittyCommitRefusal(
-  call: CommitCall,
-  knownGroupIds: readonly NodeId[] = [],
-): string | null {
+export function kittyCommitRefusal(call: CommitCall): string | null {
   const writtenById = new Map<NodeId, NodeLike | undefined>();
   for (const w of call.writes) {
     const id = w.after?.id ?? w.before?.id;
@@ -130,46 +135,35 @@ export function kittyCommitRefusal(
   const newEditsByExpense = new Map<NodeId, NodeLike[]>();
   const expensesNeedingEdit = new Set<NodeId>();
   const expensesNeedingShareSumCheck = new Set<NodeId>();
-  const groupsToCheckMemberUniqueness = new Set<NodeId>();
-  const neededIdentityActions = new Set<"claim" | "unclaim">();
+  const isStoreRestore = call.action.id === "store.restore";
+  const restoredPersonIds = isStoreRestore ? null : putBackPersonIds(call);
 
   // Pass 1: validate individual written nodes, immutability, negative amounts, and collect expenses
   for (const { before, after } of call.writes) {
-    if (
-      after !== undefined &&
-      hasTag(after, KITTY_TAGS.group) &&
-      (before === undefined ||
-        JSON.stringify(before.props[KITTY_FIELDS.members] ?? []) !==
-          JSON.stringify(after.props[KITTY_FIELDS.members] ?? []))
-    ) {
-      groupsToCheckMemberUniqueness.add(after.id);
-    }
-
-    if (
-      (hasTag(before, KITTY_TAGS.member) || hasTag(after, KITTY_TAGS.member)) &&
-      personIdChanged(before, after)
-    ) {
-      const rawAfter = after?.props[KITTY_FIELDS.personId] ?? [];
-      if (rawAfter.length > 1 || (rawAfter.length === 1 && (rawAfter[0]?.t !== "str" || !rawAfter[0].v.trim()))) {
-        return refuse("A member's person link must be a single non-empty person id.");
-      }
-      const beforePid = strProp(before, KITTY_FIELDS.personId);
-      const afterPid = strProp(after, KITTY_FIELDS.personId);
-      const person = call.invocation.person;
-      if (call.invocation.actor !== "human") return refuse("Only a person can claim or unlink a Kitty member.");
-      if (!isKnownPerson(person)) return refuse(NO_IDENTITY_MESSAGE);
-      if (afterPid !== undefined) {
-        if (beforePid !== undefined && beforePid !== afterPid) {
-          const label = after?.text.trim() || before?.text.trim() || after?.id || before?.id || "This member";
-          return refuse(`${label} is already claimed by ${displayPersonId(beforePid)}.`);
+    if (!isStoreRestore && after !== undefined && personIdChanged(before, after)) {
+      const rawAfter = after.props[KITTY_FIELDS.personId] ?? [];
+      if (!(before === undefined && restoredPersonIds?.get(after.id) === JSON.stringify(rawAfter))) {
+        if (call.invocation.actor !== "human") return refuse("Only a person can claim or unlink a Kitty member.");
+        const person = call.invocation.person;
+        if (!isKnownPerson(person)) return refuse(NO_IDENTITY_MESSAGE);
+        if (rawAfter.length > 1 || (rawAfter.length === 1 && (rawAfter[0]?.t !== "str" || !rawAfter[0].v.trim()))) {
+          return refuse("A member's person link must be a single non-empty person id.");
         }
-        if (afterPid !== person.id) return refuse("You can only claim a member for yourself.");
-        neededIdentityActions.add("claim");
-      } else if (beforePid !== undefined) {
-        if (beforePid !== person.id) return refuse("You can only unlink your own member.");
-        if (after !== undefined) neededIdentityActions.add("unclaim");
+        const rawBefore = before?.props[KITTY_FIELDS.personId] ?? [];
+        const badBefore = rawBefore.find((v) => v.t !== "str" || v.v !== person.id);
+        if (badBefore !== undefined) {
+          if (rawAfter.length === 0) return refuse("You can only unlink your own member.");
+          const beforePid = strProp(before, KITTY_FIELDS.personId);
+          return refuse(
+            beforePid !== undefined
+              ? `${after.text.trim() || after.id} is already claimed by ${displayPersonId(beforePid)}.`
+              : "You can only change your own member link.",
+          );
+        }
+        if (rawAfter.some((v) => v.t !== "str" || v.v !== person.id)) {
+          return refuse("You can only claim a member for yourself.");
+        }
       }
-      for (const gid of knownGroupIds) groupsToCheckMemberUniqueness.add(gid);
     }
     // 0. Prevent moving/reparenting a confirmed #kitty-expense out of its #kitty-group
     if (before !== undefined && hasTag(before, KITTY_TAGS.group)) {
@@ -405,29 +399,6 @@ export function kittyCommitRefusal(
     const kind = strProp(afterExp, KITTY_FIELDS.kind);
     if (kind === "transfer" && shareNodes.length !== 1) {
       return refuse(`Settle-up transfer ${expenseId} must have exactly one share (got ${shareNodes.length}).`);
-    }
-  }
-
-  // Pass 4: verify at most one member per person in each affected #kitty-group
-  for (const groupId of groupsToCheckMemberUniqueness) {
-    const groupAfter = afterOf(groupId);
-    if (groupAfter === undefined || !hasTag(groupAfter, KITTY_TAGS.group)) continue;
-    const seenByPerson = new Map<string, string>();
-    for (const memberId of new Set(refList(groupAfter, KITTY_FIELDS.members))) {
-      const memberAfter = afterOf(memberId);
-      const pid = strProp(memberAfter, KITTY_FIELDS.personId);
-      if (!pid?.trim()) continue;
-      const existingName = seenByPerson.get(pid);
-      if (existingName !== undefined) {
-        return refuse(`${displayPersonId(pid)} is already linked to ${existingName} in ${groupAfter.text.trim() || groupAfter.id}.`);
-      }
-      seenByPerson.set(pid, memberAfter?.text.trim() || memberId);
-    }
-  }
-
-  for (const kind of neededIdentityActions) {
-    if (!call.within.some((f) => f.id === `ext.kitty.${kind}`)) {
-      return refuse("Use Kitty to claim or unlink a member.");
     }
   }
 

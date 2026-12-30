@@ -9,6 +9,7 @@ import {
   toMinorUnits,
 } from "../money.ts";
 import { KITTY_REFUSAL_PREFIX } from "../guard.ts";
+import { UNKNOWN_SELF_MESSAGE } from "../identity.ts";
 import {
   KITTY_CATEGORIES,
   KITTY_FIELDS,
@@ -22,6 +23,7 @@ import {
   filterAndSortExpenses,
   filterChipLabel,
   groupExpensesByDay,
+  mentionsUnresolvedSelf,
   mergeFilterChips,
   parseSearchQuery,
   summarizeExpenses,
@@ -82,9 +84,6 @@ function formatEditActor(whoName: string, via: string): string {
  *   debts in brackets, highlighter on proposals, Chat / Ledger / Balances tabs, and
  *   expense detail as a slide-in sheet with 44px targets.
  */
-const cleanClaimError = (msg: string) =>
-  msg.startsWith(KITTY_REFUSAL_PREFIX) ? msg.slice(KITTY_REFUSAL_PREFIX.length).trim() || msg : msg;
-
 export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
   const isPage = host.placement === "page";
   const groupId = params.id;
@@ -189,8 +188,12 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
     [expenses, selectedExpId],
   );
 
+  const searchUnresolvedSelf = mentionsUnresolvedSelf(queryText, callerMemberId);
   const applySearch = () => {
-    if (previewChips.length === 0) return;
+    if (previewChips.length === 0) {
+      if (searchUnresolvedSelf) showToast(UNKNOWN_SELF_MESSAGE);
+      return;
+    }
     setChips((prev) => mergeFilterChips(prev, previewChips));
     setQueryText("");
   };
@@ -341,41 +344,25 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
     );
   };
 
-  const handleUnclaim = async (memberId: NodeId) => {
+  const runIdentityAction = async (id: string, input: Record<string, unknown>, onOk: (out: Record<string, unknown>) => void) => {
     if (!group || claiming) return;
     setClaiming(true);
     try {
-      const receipt = await invokeAction("ext.kitty.unclaim", { groupId: group.id, memberId });
+      const r = await invokeAction(id, input);
       refresh();
-      showToast(receipt.status === "succeeded" ? "Link removed." : cleanClaimError(receipt.message));
+      if (r.status === "succeeded") onOk((r.output ?? {}) as Record<string, unknown>);
+      else showToast(r.message.replace(KITTY_REFUSAL_PREFIX, "").trim() || r.message);
     } finally {
       setClaiming(false);
     }
   };
-
-  const handleClaim = async (memberId?: NodeId) => {
-    if (!group || claiming) return;
-    setClaiming(true);
-    try {
-      const receipt = await invokeAction(
-        "ext.kitty.claim",
-        memberId !== undefined ? { groupId: group.id, memberId } : { groupId: group.id },
-      );
-      refresh();
-      if (receipt.status !== "succeeded") {
-        showToast(cleanClaimError(receipt.message));
-        return;
-      }
-      const out = receipt.output as { readonly memberId?: string; readonly memberName?: string };
-      showToast(
-        `You’re ${out.memberName ?? "linked"} here.`,
-        "Not me",
-        out.memberId ? () => { setToast(null); void handleUnclaim(out.memberId!); } : undefined,
-      );
-    } finally {
-      setClaiming(false);
-    }
-  };
+  const handleUnclaim = () => runIdentityAction("ext.kitty.unclaim", { groupId: group!.id }, () => showToast("Link removed."));
+  const handleClaim = (memberId?: NodeId) =>
+    runIdentityAction(
+      "ext.kitty.claim",
+      memberId !== undefined ? { groupId: group!.id, memberId } : { groupId: group!.id },
+      (out) => showToast(`You’re ${typeof out["memberName"] === "string" ? out["memberName"] : "linked"} here.`, "Not me", () => { setToast(null); void handleUnclaim(); }),
+    );
 
   const handleAddMember = async () => {
     const trimmed = newMemberName.trim();
@@ -1368,6 +1355,12 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
         )}
       </div>
 
+      {searchUnresolvedSelf && (
+        <div role="status" style={{ fontSize: "var(--type-label, 11px)", color: "var(--kitty-muted)" }}>
+          {UNKNOWN_SELF_MESSAGE}
+        </div>
+      )}
+
       {previewChips.length > 0 && (
         <div
           aria-live="polite"
@@ -1918,7 +1911,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
             {m.id === claimedSelfMemberId && (
               <>
                 <span style={{ marginLeft: "4px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)" }}>(you)</span>
-                <button type="button" className="kitty-link-btn" disabled={claiming} style={{ marginLeft: "5px" }} onClick={() => void handleUnclaim(m.id)}>
+                <button type="button" className="kitty-link-btn" disabled={claiming} style={{ marginLeft: "5px" }} onClick={() => void handleUnclaim()}>
                   Not me
                 </button>
               </>

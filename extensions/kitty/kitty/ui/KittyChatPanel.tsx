@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { NodeId } from "kb-ext-sdk";
 import { invokeAction } from "kb-ext-sdk/page";
 import { WHO_MESSAGE } from "../identity.ts";
+import { useDropWhenYouChange } from "./hooks.ts";
 import {
   computeWeightedShares,
   convertMinorUnits,
@@ -58,6 +59,7 @@ type DraftOut = { readonly kind?: string; readonly draft?: ExpenseDraft; readonl
 export interface KittyChatPanelProps {
   readonly group: KittyGroup;
   readonly members: readonly KittyMember[];
+  readonly callerMemberId: NodeId | null;
   readonly scopedExpense: KittyExpense | null;
   readonly aiAvailable: boolean | null;
   readonly onMutated: () => void;
@@ -88,6 +90,7 @@ function readFileAsBase64(file: File): Promise<string> {
 export function KittyChatPanel({
   group,
   members,
+  callerMemberId,
   scopedExpense,
   aiAvailable,
   onMutated,
@@ -146,6 +149,16 @@ export function KittyChatPanel({
     pushMsg({ kind: "agent", text: text ?? WHO_MESSAGE, who: true });
     if (restoreText !== undefined) setInput(restoreText);
   };
+
+  const draftText = useRef(""); // what the open question or draft was read from
+  useDropWhenYouChange(group.id, callerMemberId, Boolean(draft ?? proposal ?? pendingQuestion), busyLabel !== null, () => {
+    const text = (draft ?? pendingQuestion) ? draftText.current : (proposal?.prompt ?? "");
+    setDraft(null);
+    setProposal(null);
+    setPendingQuestion(null);
+    setInput((cur) => (cur.trim() ? cur : text));
+    pushMsg({ kind: "note", text: "You are not the same member any more, so nothing was saved. Send it again." });
+  });
 
   const updateDraft = (updater: (cur: ExpenseDraft) => ExpenseDraft) => {
     setDraft((cur) => (cur === null ? null : updater(cur)));
@@ -234,6 +247,7 @@ export function KittyChatPanel({
     if (receipt.status !== "succeeded") return pushMsg({ kind: "agent", text: receipt.message });
     const out = receipt.output as DraftOut;
     if (out.kind === "who") return showWho(out.message, raw);
+    draftText.current = raw;
     if (out.kind === "question" && out.question) {
       setPendingQuestion({ question: out.question, partialDraft: out.partialDraft ?? null, originalText: raw });
       pushMsg({ kind: "agent", text: out.question });
@@ -260,6 +274,7 @@ export function KittyChatPanel({
       if (draftRes.status !== "succeeded") return pushMsg({ kind: "agent", text: draftRes.message });
       const out = draftRes.output as DraftOut;
       if (out.kind === "who") return showWho(out.message);
+      draftText.current = "";
       if (out.draft) {
         setDraft(out.draft);
         pushMsg({

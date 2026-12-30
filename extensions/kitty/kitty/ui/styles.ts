@@ -321,6 +321,9 @@ export const KITTY_STYLESHEET = `
 
   .kitty-root .kitty-link-btn { padding: 12px 6px; margin: -12px -6px; }
 
+  /* Above the chat's box, so it covers neither the text nor Send. */
+  .kitty-root .kitty-toast-chat { bottom: 144px !important; }
+
   .kitty-root .kitty-phone-tab {
     min-height: 40px;
     min-width: 44px;

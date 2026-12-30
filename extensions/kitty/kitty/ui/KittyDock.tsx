@@ -38,7 +38,7 @@ export function KittyDock({ onClose }: { readonly onClose: () => void }) {
     }
   }, [focus.groupId]);
 
-  const { group, members, expenses, showClaimLine, refresh } = useKittyGroupData(activeGroupId);
+  const { group, members, expenses, callerMemberId, showClaimLine, refresh } = useKittyGroupData(activeGroupId);
   const { claiming, claim } = useKittyIdentityActions(group?.id, refresh, (text, act, go) => setToast({ text, act, go }));
 
   const scopedExpense = useMemo(
@@ -158,6 +158,7 @@ export function KittyDock({ onClose }: { readonly onClose: () => void }) {
           <KittyChatPanel
             group={group}
             members={members}
+            callerMemberId={callerMemberId}
             scopedExpense={scopedExpense}
             aiAvailable={aiAvailable}
             onMutated={refresh}

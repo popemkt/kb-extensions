@@ -31,7 +31,7 @@ import {
   type LedgerSortKey,
 } from "../search.ts";
 import { ClaimLine, KittyChatPanel } from "./KittyChatPanel.tsx";
-import { setKittyUiFocus, useKittyAiAvailable, useKittyGroupData, useKittyIdentityActions } from "./hooks.ts";
+import { setKittyUiFocus, useDropWhenYouChange, useKittyAiAvailable, useKittyGroupData, useKittyIdentityActions } from "./hooks.ts";
 import {
   ChevronLeftIcon,
   CloseIcon,
@@ -104,6 +104,11 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
   const [editDraftVal, setEditDraftVal] = useState("");
   const [askEditText, setAskEditText] = useState("");
   const [inlineProposal, setInlineProposal] = useState<EditProposal | null>(null);
+  const [asking, setAsking] = useState(false);
+  useDropWhenYouChange(groupId, callerMemberId, inlineProposal !== null, asking, () => {
+    setAskEditText((cur) => (cur.trim() ? cur : (inlineProposal?.prompt ?? "")));
+    setInlineProposal(null);
+  });
   const [addingMember, setAddingMember] = useState(false);
   const [newMemberName, setNewMemberName] = useState("");
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -273,11 +278,13 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
 
   const handleAskToEdit = async (expense: KittyExpense) => {
     if (!group || !askEditText.trim()) return;
+    setAsking(true);
     const receipt = await invokeAction("ext.kitty.draft", {
       groupId: group.id,
       expenseId: expense.id,
       text: askEditText.trim(),
     });
+    setAsking(false);
     if (receipt.status !== "succeeded") {
       showToast(receipt.message);
       return;
@@ -2165,6 +2172,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
             <KittyChatPanel
               group={group}
               members={members}
+              callerMemberId={callerMemberId}
               scopedExpense={selectedExpense}
               aiAvailable={aiAvailable}
               onMutated={refresh}
@@ -2214,6 +2222,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
       {toast && (
         <div
           role="status"
+          className={phoneTab === "chat" ? "kitty-toast-chat" : undefined}
           style={{
             position: "fixed",
             bottom: "16px",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NodeId, Person, PropValue } from "kb-ext-sdk";
 import { invokeAction, useActionAvailable, useNode, useQuery } from "kb-ext-sdk/page";
 import { KITTY_REFUSAL_PREFIX } from "../guard.ts";
@@ -243,6 +243,20 @@ export function useKittyIdentityActions(groupId: NodeId | null | undefined, refr
   const claim = (memberId?: NodeId) => run("ext.kitty.claim", memberId !== undefined ? { groupId, memberId } : { groupId }, (out) =>
     onToast?.(`You’re ${typeof out["memberName"] === "string" ? out["memberName"] : "linked"} here.`, "Not me", () => void unclaim()));
   return { claiming, claim, unclaim };
+}
+
+/**
+ * What Kitty has open in a group was read for who you were there. Once you were a member and
+ * that changes, `drop` it. While Kitty is `busy` this waits: a reply on its way is as old.
+ */
+export function useDropWhenYouChange(groupId: NodeId | undefined, you: NodeId | null, open: boolean, busy: boolean, drop: () => void) {
+  const readFor = useRef<{ readonly groupId: NodeId | undefined; readonly you: NodeId } | null>(null);
+  useEffect(() => {
+    const inGroup = readFor.current?.groupId === groupId;
+    if (!open && !busy) readFor.current = null;
+    else if (readFor.current === null || (busy && !inGroup)) readFor.current = you === null ? null : { groupId, you };
+    else if (!busy && inGroup && readFor.current.you !== you) drop();
+  }, [groupId, you, open, busy]);
 }
 
 export function useKittyAiAvailable(): boolean | null {

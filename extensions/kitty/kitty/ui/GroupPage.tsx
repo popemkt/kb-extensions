@@ -30,7 +30,7 @@ import {
   type LedgerSortDir,
   type LedgerSortKey,
 } from "../search.ts";
-import { ClaimLine, KittyChatPanel } from "./KittyChatPanel.tsx";
+import { ClaimLine, KittyChatPanel, type DraftOut } from "./KittyChatPanel.tsx";
 import { setKittyUiFocus, useDropWhenYouChange, useKittyAiAvailable, useKittyGroupData, useKittyIdentityActions } from "./hooks.ts";
 import {
   ChevronLeftIcon,
@@ -73,6 +73,170 @@ function formatEditActor(whoName: string, via: string): string {
   return `${whoName} · ${via}`;
 }
 
+/** The "Ask to edit" box of one expense, and the change Kitty proposes. */
+function AskToEdit({ expense, you, placeholder, baseCurrency, nameOf, refresh, setToast }: {
+  readonly expense: KittyExpense;
+  readonly you: NodeId | null;
+  readonly placeholder: string;
+  readonly baseCurrency: string;
+  readonly nameOf: (id: NodeId) => string;
+  readonly refresh: () => void;
+  readonly setToast: (toast: ToastState | null) => void;
+}) {
+  const box = useRef<HTMLInputElement | null>(null);
+  const [askEditText, setAskEditText] = useState("");
+  const [inlineProposal, setInlineProposal] = useState<EditProposal | null>(null);
+  const [asking, setAsking] = useState(false);
+  useDropWhenYouChange(you, inlineProposal !== null, asking, () => {
+    setAskEditText((cur) => (cur.trim() ? cur : (inlineProposal?.prompt ?? "")));
+    setInlineProposal(null);
+  });
+
+  const handleAskToEdit = async () => {
+    if (!askEditText.trim()) return;
+    setAsking(true);
+    const receipt = await invokeAction("ext.kitty.draft", {
+      groupId: expense.groupId,
+      expenseId: expense.id,
+      text: askEditText.trim(),
+    });
+    if (box.current === null) return; // this expense, or its group, is closed
+    setAsking(false);
+    if (receipt.status !== "succeeded") return setToast({ text: receipt.message });
+    const out = receipt.output as DraftOut;
+    if (out.kind === "edit-proposal" && out.proposal) {
+      setInlineProposal(out.proposal);
+      setAskEditText("");
+    } else {
+      setToast({ text: out.message ?? "Could not turn that into an edit." });
+    }
+  };
+
+  const applyInlineProposal = async () => {
+    if (!inlineProposal) return;
+    const { expenseId, prompt, summary } = inlineProposal;
+    const { voided, ...patch } = inlineProposal.patch;
+    const receipt = await (voided === undefined
+      ? invokeAction("ext.kitty.edit", { expenseId, via: "agent", prompt, patch })
+      : invokeAction(voided ? "ext.kitty.void" : "ext.kitty.restore", { expenseId, via: "agent", prompt }));
+    if (receipt.status !== "succeeded") return setToast({ text: `Could not apply edit: ${receipt.message}` });
+    const { editId } = receipt.output as { readonly editId?: string };
+    setInlineProposal(null);
+    refresh();
+    setToast({
+      text: `Applied: ${summary}`,
+      act: "Undo",
+      go: editId
+        ? () => {
+            void invokeAction("ext.kitty.revert", { expenseId, editId }).then(() => {
+              refresh();
+              setToast(null);
+            });
+          }
+        : undefined,
+    });
+  };
+
+  return (
+    <>
+      <div style={{ display: "flex", gap: "6px" }}>
+        <input
+          ref={box}
+          aria-label="Ask Kitty to edit this expense"
+          value={askEditText}
+          onChange={(ev) => setAskEditText(ev.target.value)}
+          onKeyDown={(ev) => {
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              void handleAskToEdit();
+            }
+          }}
+          placeholder={placeholder}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            border: "1px solid var(--kitty-border)",
+            borderRadius: "calc(var(--radius, 8px) - 2px)",
+            padding: "6px 10px",
+            fontSize: "var(--type-ui, 13px)",
+            background: "var(--background)",
+          }}
+        />
+        <button
+          type="button"
+          className="kitty-btn-primary"
+          disabled={!askEditText.trim()}
+          onClick={() => void handleAskToEdit()}
+        >
+          Propose
+        </button>
+      </div>
+      {inlineProposal && (
+        <div className="kitty-proposal" style={{ marginTop: "8px" }}>
+          <div style={{ fontWeight: 600, fontSize: "var(--type-meta, 12px)" }}>
+            Proposed change ({formatEditSummary(inlineProposal.summary)})
+          </div>
+          {inlineProposal.changes
+            .filter(
+              (c) =>
+                !(
+                  c.field === "origAmount" &&
+                  inlineProposal.changes.some((other) => other.field === "amount")
+                ),
+            )
+            .map((c, idx) => (
+              <div key={idx} className="kitty-num" style={{ fontSize: "var(--type-meta, 12px)" }}>
+                <strong>
+                  {c.field === "payerId"
+                    ? "Paid by"
+                    : c.field === "description"
+                      ? "Name"
+                      : c.field.charAt(0).toUpperCase() + c.field.slice(1)}
+                  :
+                </strong>{" "}
+                <span style={{ textDecoration: "line-through", color: "var(--kitty-faint)" }}>
+                  {c.field === "amount"
+                    ? formatMinor(Number(c.old), baseCurrency)
+                    : c.field === "payerId"
+                      ? nameOf(String(c.old))
+                      : typeof c.old === "string"
+                        ? c.old
+                        : JSON.stringify(c.old)}
+                </span>{" "}
+                →{" "}
+                <span>
+                  {c.field === "amount"
+                    ? formatMinor(Number(c.new), baseCurrency)
+                    : c.field === "payerId"
+                      ? nameOf(String(c.new))
+                      : typeof c.new === "string"
+                        ? c.new
+                        : JSON.stringify(c.new)}
+                </span>
+              </div>
+            ))}
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button
+              type="button"
+              className="kitty-btn-primary"
+              onClick={() => void applyInlineProposal()}
+            >
+              Apply
+            </button>
+            <button
+              type="button"
+              className="kitty-btn"
+              onClick={() => setInlineProposal(null)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 /**
  * Tag default view for `#kitty-group`:
  * - Desktop (>720px): Look B following kb's design system — header, metadata rows,
@@ -102,13 +266,6 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
   // Inline detail hand-editing
   const [editingField, setEditingField] = useState<"desc" | "amount" | "payer" | "category" | null>(null);
   const [editDraftVal, setEditDraftVal] = useState("");
-  const [askEditText, setAskEditText] = useState("");
-  const [inlineProposal, setInlineProposal] = useState<EditProposal | null>(null);
-  const [asking, setAsking] = useState(false);
-  useDropWhenYouChange(groupId, callerMemberId, inlineProposal !== null, asking, () => {
-    setAskEditText((cur) => (cur.trim() ? cur : (inlineProposal?.prompt ?? "")));
-    setInlineProposal(null);
-  });
   const [addingMember, setAddingMember] = useState(false);
   const [newMemberName, setNewMemberName] = useState("");
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -276,79 +433,6 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
     );
   };
 
-  const handleAskToEdit = async (expense: KittyExpense) => {
-    if (!group || !askEditText.trim()) return;
-    setAsking(true);
-    const receipt = await invokeAction("ext.kitty.draft", {
-      groupId: group.id,
-      expenseId: expense.id,
-      text: askEditText.trim(),
-    });
-    setAsking(false);
-    if (receipt.status !== "succeeded") {
-      showToast(receipt.message);
-      return;
-    }
-    const out = receipt.output as {
-      readonly kind?: string;
-      readonly proposal?: EditProposal;
-      readonly message?: string;
-    };
-    if (out.kind === "edit-proposal" && out.proposal) {
-      setInlineProposal(out.proposal);
-      setAskEditText("");
-    } else {
-      showToast(out.message ?? "Could not turn that into an edit.");
-    }
-  };
-
-  const applyInlineProposal = async () => {
-    if (!inlineProposal) return;
-    let receipt;
-    if (inlineProposal.patch.voided === true) {
-      receipt = await invokeAction("ext.kitty.void", {
-        expenseId: inlineProposal.expenseId,
-        via: "agent",
-        prompt: inlineProposal.prompt,
-      });
-    } else if (inlineProposal.patch.voided === false) {
-      receipt = await invokeAction("ext.kitty.restore", {
-        expenseId: inlineProposal.expenseId,
-        via: "agent",
-        prompt: inlineProposal.prompt,
-      });
-    } else {
-      const { voided: _v, ...restPatch } = inlineProposal.patch;
-      receipt = await invokeAction("ext.kitty.edit", {
-        expenseId: inlineProposal.expenseId,
-        via: "agent",
-        prompt: inlineProposal.prompt,
-        patch: restPatch,
-      });
-    }
-    if (receipt.status !== "succeeded") {
-      showToast(`Could not apply edit: ${receipt.message}`);
-      return;
-    }
-    const out = receipt.output as { readonly editId?: string };
-    const summaryText = inlineProposal.summary;
-    const expId = inlineProposal.expenseId;
-    setInlineProposal(null);
-    refresh();
-    showToast(
-      `Applied: ${summaryText}`,
-      "Undo",
-      out.editId
-        ? () => {
-            void invokeAction("ext.kitty.revert", { expenseId: expId, editId: out.editId! }).then(() => {
-              refresh();
-              setToast(null);
-            });
-          }
-        : undefined,
-    );
-  };
-
   const { claiming, claim: handleClaim, unclaim: handleUnclaim } = useKittyIdentityActions(group?.id, refresh, showToast);
 
   const handleAddMember = async () => {
@@ -494,7 +578,6 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
             onClick={() => {
               setSelectedExpId(null);
               setEditingField(null);
-              setInlineProposal(null);
             }}
           >
             <ChevronLeftIcon size={15} />
@@ -840,99 +923,16 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
             >
               Ask to edit
             </h2>
-            <div style={{ display: "flex", gap: "6px" }}>
-              <input
-                aria-label="Ask Kitty to edit this expense"
-                value={askEditText}
-                onChange={(ev) => setAskEditText(ev.target.value)}
-                onKeyDown={(ev) => {
-                  if (ev.key === "Enter") {
-                    ev.preventDefault();
-                    void handleAskToEdit(exp);
-                  }
-                }}
-                placeholder={askEditPlaceholder}
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  border: "1px solid var(--kitty-border)",
-                  borderRadius: "calc(var(--radius, 8px) - 2px)",
-                  padding: "6px 10px",
-                  fontSize: "var(--type-ui, 13px)",
-                  background: "var(--background)",
-                }}
-              />
-              <button
-                type="button"
-                className="kitty-btn-primary"
-                disabled={!askEditText.trim()}
-                onClick={() => void handleAskToEdit(exp)}
-              >
-                Propose
-              </button>
-            </div>
-            {inlineProposal && inlineProposal.expenseId === exp.id && (
-              <div className="kitty-proposal" style={{ marginTop: "8px" }}>
-                <div style={{ fontWeight: 600, fontSize: "var(--type-meta, 12px)" }}>
-                  Proposed change ({formatEditSummary(inlineProposal.summary)})
-                </div>
-                {inlineProposal.changes
-                  .filter(
-                    (c) =>
-                      !(
-                        c.field === "origAmount" &&
-                        inlineProposal.changes.some((other) => other.field === "amount")
-                      ),
-                  )
-                  .map((c, idx) => (
-                    <div key={idx} className="kitty-num" style={{ fontSize: "var(--type-meta, 12px)" }}>
-                      <strong>
-                        {c.field === "payerId"
-                          ? "Paid by"
-                          : c.field === "description"
-                            ? "Name"
-                            : c.field.charAt(0).toUpperCase() + c.field.slice(1)}
-                        :
-                      </strong>{" "}
-                      <span style={{ textDecoration: "line-through", color: "var(--kitty-faint)" }}>
-                        {c.field === "amount"
-                          ? formatMinor(Number(c.old), baseCurrency)
-                          : c.field === "payerId"
-                            ? nameOf(String(c.old))
-                            : typeof c.old === "string"
-                              ? c.old
-                              : JSON.stringify(c.old)}
-                      </span>{" "}
-                      →{" "}
-                      <span>
-                        {c.field === "amount"
-                          ? formatMinor(Number(c.new), baseCurrency)
-                          : c.field === "payerId"
-                            ? nameOf(String(c.new))
-                            : typeof c.new === "string"
-                              ? c.new
-                              : JSON.stringify(c.new)}
-                      </span>
-                    </div>
-                  ))}
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <button
-                    type="button"
-                    className="kitty-btn-primary"
-                    onClick={() => void applyInlineProposal()}
-                  >
-                    Apply
-                  </button>
-                  <button
-                    type="button"
-                    className="kitty-btn"
-                    onClick={() => setInlineProposal(null)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
+            <AskToEdit
+              key={exp.id}
+              expense={exp}
+              you={callerMemberId}
+              placeholder={askEditPlaceholder}
+              baseCurrency={baseCurrency}
+              nameOf={nameOf}
+              refresh={refresh}
+              setToast={setToast}
+            />
           </section>
 
           {/* Split */}
@@ -2170,6 +2170,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
         <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
           {phoneTab === "chat" && (
             <KittyChatPanel
+              key={group.id}
               group={group}
               members={members}
               callerMemberId={callerMemberId}

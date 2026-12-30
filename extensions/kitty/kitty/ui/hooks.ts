@@ -245,22 +245,14 @@ export function useKittyIdentityActions(groupId: NodeId | null | undefined, refr
   return { claiming, claim, unclaim };
 }
 
-/**
- * What Kitty has open in a group was read for who you were there. Once you were a member and
- * that changes, `drop` it. While Kitty is `busy` this waits: a reply on its way is as old, and
- * belongs to the group it was sent from, also when you look at another one meanwhile.
- */
-export function useDropWhenYouChange(groupId: NodeId | undefined, you: NodeId | null, open: boolean, busy: boolean, drop: () => void) {
-  const readFor = useRef<{ readonly groupId: NodeId | undefined; readonly you: NodeId } | null>(null);
-  const wasBusy = useRef(false);
+/** What Kitty has open, or is still reading, was read for the member you were. If you were one and that changes, `drop` it. */
+export function useDropWhenYouChange(you: NodeId | null, open: boolean, busy: boolean, drop: () => void) {
+  const readFor = useRef<NodeId | null>(null);
   useEffect(() => {
-    const sent = busy && !wasBusy.current;
-    wasBusy.current = busy;
-    const inGroup = readFor.current?.groupId === groupId;
     if (!open && !busy) readFor.current = null;
-    else if (readFor.current === null || (sent && !inGroup)) readFor.current = you === null ? null : { groupId, you };
-    else if (!busy && inGroup && readFor.current.you !== you) drop();
-  }, [groupId, you, open, busy]);
+    else if (readFor.current === null) readFor.current = you;
+    else if (!busy && readFor.current !== you) drop(); // a reply on its way is dropped once it is in
+  }, [you, open, busy]);
 }
 
 export function useKittyAiAvailable(): boolean | null {

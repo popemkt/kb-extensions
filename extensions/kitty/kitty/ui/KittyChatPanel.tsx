@@ -54,7 +54,7 @@ export function ClaimLine({ members, claiming, onClaim, variant = "desktop" }: {
   );
 }
 
-type DraftOut = { readonly kind?: string; readonly draft?: ExpenseDraft; readonly question?: string; readonly message?: string; readonly proposal?: EditProposal; readonly partialDraft?: ExpenseDraft | null };
+export type DraftOut = { readonly kind?: string; readonly draft?: ExpenseDraft; readonly question?: string; readonly message?: string; readonly proposal?: EditProposal; readonly partialDraft?: ExpenseDraft | null };
 
 export interface KittyChatPanelProps {
   readonly group: KittyGroup;
@@ -151,7 +151,7 @@ export function KittyChatPanel({
   };
 
   const draftText = useRef(""); // what the open question or draft was read from
-  useDropWhenYouChange(group.id, callerMemberId, Boolean(draft ?? proposal ?? pendingQuestion), busyLabel !== null, () => {
+  useDropWhenYouChange(callerMemberId, Boolean(draft ?? proposal ?? pendingQuestion), busyLabel !== null, () => {
     const text = (draft ?? pendingQuestion) ? draftText.current : (proposal?.prompt ?? "");
     setDraft(null);
     setProposal(null);

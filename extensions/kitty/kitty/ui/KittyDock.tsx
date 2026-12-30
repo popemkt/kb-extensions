@@ -156,6 +156,7 @@ export function KittyDock({ onClose }: { readonly onClose: () => void }) {
           </div>
         ) : (
           <KittyChatPanel
+            key={group.id}
             group={group}
             members={members}
             callerMemberId={callerMemberId}

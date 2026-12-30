@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { NodeId, PropValue } from "kb-ext-sdk";
+import type { NodeId, Person, PropValue } from "kb-ext-sdk";
 import { invokeAction, useActionAvailable, useNode, useQuery } from "kb-ext-sdk/page";
-import { resolveCallerState, type KittyPersonLike } from "../identity.ts";
+import { callerMemberIdFor, isKnownPerson } from "../identity.ts";
 import {
   decodeExpense,
   decodeGroup,
@@ -86,7 +86,6 @@ export interface KittyGroupData {
   readonly group: KittyGroup | null;
   readonly members: readonly KittyMember[];
   readonly expenses: readonly KittyExpense[];
-  readonly callerPerson: { readonly id: string; readonly name: string; readonly provider: string } | null;
   readonly callerMemberId: NodeId | null;
   readonly callerName: string | null;
   readonly claimedSelfMemberId: NodeId | null;
@@ -114,21 +113,10 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
-  const [state, setState] = useState<{
-    group: KittyGroup | null;
-    members: readonly KittyMember[];
-    expenses: readonly KittyExpense[];
-    callerPerson: { readonly id: string; readonly name: string; readonly provider: string } | null;
-    callerMemberId: NodeId | null;
-    callerName: string | null;
-    claimedSelfMemberId: NodeId | null;
-    showClaimLine: boolean;
-    loading: boolean;
-  }>({
+  const [state, setState] = useState<Omit<KittyGroupData, "refresh">>({
     group: null,
     members: [],
     expenses: [],
-    callerPerson: null,
     callerMemberId: null,
     callerName: null,
     claimedSelfMemberId: null,
@@ -158,7 +146,6 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
         group: null,
         members: [],
         expenses: [],
-        callerPerson: null,
         callerMemberId: null,
         callerName: null,
         claimedSelfMemberId: null,
@@ -215,18 +202,22 @@ export function useKittyGroupData(groupId: NodeId | null | undefined): KittyGrou
 
       const w =
         whoamiRes.status === "succeeded"
-          ? (whoamiRes.output as {
-              readonly person?: KittyPersonLike | null;
-              readonly member?: KittyMember | null;
-            } | null)
+          ? (whoamiRes.output as { readonly person?: Person | null; readonly member?: KittyMember | null } | null)
           : null;
-      const resolved = resolveCallerState(w?.person, w?.member, members);
+      const known = isKnownPerson(w?.person) ? w.person : null;
+      const callerMemberId = callerMemberIdFor(w?.person, w?.member, members);
+      const callerName = w?.member?.name ?? w?.person?.name ?? members[0]?.name ?? null;
+      const claimedSelfMemberId =
+        known !== null && w?.member?.personId === known.id ? w.member.id : null;
 
       setState({
         group,
         members,
         expenses,
-        ...resolved,
+        callerMemberId,
+        callerName,
+        claimedSelfMemberId,
+        showClaimLine: known !== null && w?.member == null,
         loading: false,
       });
     })();

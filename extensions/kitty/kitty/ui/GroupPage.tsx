@@ -82,25 +82,14 @@ function formatEditActor(whoName: string, via: string): string {
  *   debts in brackets, highlighter on proposals, Chat / Ledger / Balances tabs, and
  *   expense detail as a slide-in sheet with 44px targets.
  */
-function cleanClaimError(message: string): string {
-  return message.startsWith(KITTY_REFUSAL_PREFIX)
-    ? message.slice(KITTY_REFUSAL_PREFIX.length).trim() || message
-    : message;
-}
+const cleanClaimError = (msg: string) =>
+  msg.startsWith(KITTY_REFUSAL_PREFIX) ? msg.slice(KITTY_REFUSAL_PREFIX.length).trim() || msg : msg;
 
 export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
   const isPage = host.placement === "page";
   const groupId = params.id;
-  const {
-    group,
-    members,
-    expenses,
-    callerMemberId,
-    claimedSelfMemberId,
-    showClaimLine,
-    loading,
-    refresh,
-  } = useKittyGroupData(groupId);
+  const { group, members, expenses, callerMemberId, claimedSelfMemberId, showClaimLine, loading, refresh } =
+    useKittyGroupData(groupId);
   const aiAvailable = useKittyAiAvailable();
 
   const [selectedExpId, setSelectedExpId] = useState<NodeId | null>(null);
@@ -352,25 +341,13 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
     );
   };
 
-  const unclaimedMembers = useMemo(
-    () => members.filter((m) => m.personId === null),
-    [members],
-  );
-
   const handleUnclaim = async (memberId: NodeId) => {
     if (!group || claiming) return;
     setClaiming(true);
     try {
-      const receipt = await invokeAction("ext.kitty.unclaim", {
-        groupId: group.id,
-        memberId,
-      });
+      const receipt = await invokeAction("ext.kitty.unclaim", { groupId: group.id, memberId });
       refresh();
-      if (receipt.status !== "succeeded") {
-        showToast(cleanClaimError(receipt.message));
-        return;
-      }
-      showToast("Link removed.");
+      showToast(receipt.status === "succeeded" ? "Link removed." : cleanClaimError(receipt.message));
     } finally {
       setClaiming(false);
     }
@@ -393,12 +370,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
       showToast(
         `You’re ${out.memberName ?? "linked"} here.`,
         "Not me",
-        out.memberId
-          ? () => {
-              setToast(null);
-              void handleUnclaim(out.memberId!);
-            }
-          : undefined,
+        out.memberId ? () => { setToast(null); void handleUnclaim(out.memberId!); } : undefined,
       );
     } finally {
       setClaiming(false);
@@ -1937,37 +1909,16 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
     </div>
   );
 
-  const renderMembersInline = (compact = false) =>
-    members.length === 0 ? (
-      "None yet"
-    ) : (
-      <span
-        style={{
-          display: "inline-flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "4px",
-        }}
-      >
+  const renderMembersInline = () =>
+    members.length === 0 ? "None yet" : (
+      <span style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: "4px" }}>
         {members.map((m, idx) => (
           <span key={m.id} style={{ display: "inline-flex", alignItems: "center" }}>
             <span>{m.name}</span>
             {m.id === claimedSelfMemberId && (
               <>
-                <span style={{ marginLeft: "4px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)" }}>
-                  (you)
-                </span>
-                <button
-                  type="button"
-                  className="kitty-pill"
-                  disabled={claiming}
-                  style={
-                    compact
-                      ? { marginLeft: "4px", minHeight: "24px", padding: "1px 7px", fontSize: "11px" }
-                      : { marginLeft: "4px", padding: "1px 7px", fontSize: "var(--type-label, 11px)" }
-                  }
-                  onClick={() => void handleUnclaim(m.id)}
-                >
+                <span style={{ marginLeft: "4px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)" }}>(you)</span>
+                <button type="button" className="kitty-link-btn" disabled={claiming} style={{ marginLeft: "5px" }} onClick={() => void handleUnclaim(m.id)}>
                   Not me
                 </button>
               </>
@@ -1978,56 +1929,29 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
       </span>
     );
 
-  const renderClaimLine = (isPhone: boolean) =>
-    !showClaimLine ? null : (
-      <div
-        role="region"
-        aria-label="Which one is you?"
-        style={{
-          display: "flex",
-          flexWrap: isPhone ? "nowrap" : "wrap",
-          alignItems: "center",
-          gap: "6px",
-          padding: isPhone ? "8px 16px" : "8px 0",
-          borderTop: isPhone ? "none" : "1px solid var(--kitty-hairline)",
-          borderBottom: isPhone ? "1px solid var(--kitty-hairline)" : "none",
-          marginTop: isPhone ? 0 : "10px",
-        }}
-      >
-        <span
-          style={{
-            fontSize: "var(--type-meta, 12px)",
-            color: "var(--kitty-muted)",
-            whiteSpace: "nowrap",
-            flex: "none",
-          }}
-        >
-          Which one is you?
-        </span>
-        <div className="kitty-chip-row" style={{ flex: 1, minWidth: 0 }}>
-          {unclaimedMembers.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              className="kitty-pill"
-              disabled={claiming}
-              onClick={() => void handleClaim(m.id)}
-            >
-              {m.name}
-            </button>
-          ))}
-          <button
-            type="button"
-            className="kitty-pill"
-            disabled={claiming}
-            style={{ borderStyle: "dashed" }}
-            onClick={() => void handleClaim()}
-          >
-            Someone new
-          </button>
-        </div>
+  const renderClaimLine = (isPhone: boolean) => !showClaimLine ? null : (
+    <div
+      role="region"
+      aria-label="Which one is you?"
+      style={{
+        display: "flex", flexWrap: isPhone ? "nowrap" : "wrap", alignItems: "center", gap: "6px",
+        padding: isPhone ? "8px 16px" : "8px 0",
+        borderTop: isPhone ? "none" : "1px solid var(--kitty-hairline)",
+        borderBottom: isPhone ? "1px solid var(--kitty-hairline)" : "none",
+        marginTop: isPhone ? 0 : "10px",
+      }}
+    >
+      <span style={{ fontSize: "var(--type-meta, 12px)", color: "var(--kitty-muted)", whiteSpace: "nowrap", flex: "none" }}>
+        Which one is you?
+      </span>
+      <div className="kitty-chip-row" style={{ flex: 1, minWidth: 0 }}>
+        {members.filter((m) => m.personId === null).map((m) => (
+          <button key={m.id} type="button" className="kitty-pill" disabled={claiming} onClick={() => void handleClaim(m.id)}>{m.name}</button>
+        ))}
+        <button type="button" className="kitty-pill" disabled={claiming} style={{ borderStyle: "dashed" }} onClick={() => void handleClaim()}>Someone new</button>
       </div>
-    );
+    </div>
+  );
 
   const headline =
     myBalance > 0
@@ -2087,7 +2011,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
                 <span style={{ width: "104px", fontSize: "var(--type-ui, 13px)", color: "var(--kitty-muted)" }}>
                   Members
                 </span>
-                <span style={{ fontSize: "var(--type-ui, 13px)" }}>{renderMembersInline(false)}</span>
+                <span style={{ fontSize: "var(--type-ui, 13px)" }}>{renderMembersInline()}</span>
                 {addingMember ? (
                   <span style={{ display: "inline-flex", gap: "4px", marginLeft: "8px" }}>
                     <input
@@ -2228,7 +2152,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
                 {group.name}
               </h1>
               <div style={{ fontSize: "12px", color: "var(--kitty-muted)", marginTop: "3px" }}>
-                {renderMembersInline(true)}
+                {renderMembersInline()}
               </div>
             </div>
             {callerMemberId !== null && (

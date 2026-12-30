@@ -33,10 +33,11 @@ import { resolveFxRate } from "./kitty/fx.ts";
 import { KITTY_REFUSAL_PREFIX, commitTouchesMemberIdentity, kittyCommitRefusal } from "./kitty/guard.ts";
 import {
   CLAIM_CALLERS,
+  NO_IDENTITY_MESSAGE,
+  callerMemberIdFor,
+  displayPersonId,
   isKnownPerson,
   matchMemberForPerson,
-  planClaimMember,
-  planUnclaimMember,
 } from "./kitty/identity.ts";
 import {
   boolPropOf,
@@ -45,6 +46,7 @@ import {
   decodeExpense,
   decodeGroup,
   decodeMember,
+  makeKittyNodeId,
   nodeHasTag,
   normalizeEditPatch,
   rememberedFxRates,
@@ -65,6 +67,7 @@ import {
 } from "./kitty/parser.ts";
 import {
   KITTY_EXTENSION_NODE,
+  KITTY_FIELDS,
   KITTY_SETTINGS,
   KITTY_TAGS,
   declaration,
@@ -419,19 +422,8 @@ const WhoamiInputSchema = makeActionSchema(
   }),
 );
 
-const ClaimInputSchema = makeActionSchema(
-  Schema.Struct({
-    groupId: Schema.String,
-    memberId: Schema.optional(Schema.String),
-  }),
-);
-
-const UnclaimInputSchema = makeActionSchema(
-  Schema.Struct({
-    groupId: Schema.String,
-    memberId: Schema.String,
-  }),
-);
+const ClaimInputSchema = makeActionSchema(Schema.Struct({ groupId: Schema.String, memberId: Schema.optional(Schema.String) }));
+const UnclaimInputSchema = makeActionSchema(Schema.Struct({ groupId: Schema.String, memberId: Schema.String }));
 
 // ---- Action handlers ----
 
@@ -465,7 +457,7 @@ const draftEffect = Effect.fn("ext.kitty.draft")(function* (input: DraftInput) {
   const { group, members, expenses } = yield* loadGroupContext(input.groupId);
   const person = yield* currentPerson();
   const callerMember = matchMemberForPerson(person, members);
-  const callerMemberId = callerMember?.id ?? (isKnownPerson(person) ? null : (members[0]?.id ?? null));
+  const callerMemberId = callerMemberIdFor(person, callerMember, members);
   const rates = rememberedFxRates(expenses, group.currency);
   const today = todayIso();
 
@@ -1171,7 +1163,7 @@ const askEffect = Effect.fn("ext.kitty.ask")(function* (input: {
   const { group, members, expenses } = yield* loadGroupContext(input.groupId);
   const person = yield* currentPerson();
   const callerMember = matchMemberForPerson(person, members);
-  const callerMemberId = callerMember?.id ?? (isKnownPerson(person) ? null : (members[0]?.id ?? null));
+  const callerMemberId = callerMemberIdFor(person, callerMember, members);
   const nameOf = (id: NodeId) => members.find((m) => m.id === id)?.name ?? id;
   const cur = group.currency;
 
@@ -1346,76 +1338,44 @@ const whoamiEffect = Effect.fn("ext.kitty.whoami")(function* (input: { readonly 
   };
 });
 
-const claimEffect = Effect.fn("ext.kitty.claim")(function* (input: {
-  readonly groupId: string;
-  readonly memberId?: string;
-}) {
+const claimEffect = Effect.fn("ext.kitty.claim")(function* (input: { readonly groupId: string; readonly memberId?: string }) {
   const person = yield* currentPerson();
-  if (!isKnownPerson(person)) {
-    const plan = planClaimMember({
-      person,
-      group: { id: input.groupId, name: input.groupId, dates: "", currency: "EUR", memberIds: [] },
-      members: [],
-      memberId: input.memberId,
-    });
-    if (!plan.ok) return yield* Effect.fail(coded(plan.code, plan.message, plan.details));
-  }
+  if (!isKnownPerson(person)) return yield* Effect.fail(coded("forbidden", NO_IDENTITY_MESSAGE));
   const { group, members } = yield* loadGroupContext(input.groupId);
-  const plan = planClaimMember({ person, group, members, memberId: input.memberId });
-  if (!plan.ok) {
-    return yield* Effect.fail(coded(plan.code, plan.message, plan.details));
+  if (input.memberId === undefined) {
+    const memberId = makeKittyNodeId("mem");
+    const memberName = person.name.trim() || displayPersonId(person.id);
+    const receipt = yield* invokeAction("node.batch", {
+      calls: [
+        { action: "node.add", input: { id: memberId, text: memberName, parent: null, tags: [KITTY_TAGS.member], props: [{ field: KITTY_FIELDS.personId, value: { t: "str", v: person.id } }] } },
+        { action: "node.update", input: { id: group.id, setProps: [{ field: KITTY_FIELDS.members, value: { t: "ref", v: memberId } }] } },
+      ],
+    });
+    if (receipt.status === "failed") return yield* Effect.fail(coded(receipt.code, receipt.message, receipt.details));
+    return { groupId: group.id, memberId, memberName, personId: person.id, created: true };
   }
-  if (plan.calls.length === 1) {
-    const only = plan.calls[0]!;
-    const receipt = yield* invokeAction(only.action, only.input);
-    if (receipt.status === "failed") {
-      return yield* Effect.fail(coded(receipt.code, receipt.message, receipt.details));
-    }
-  } else if (plan.calls.length > 1) {
-    const receipt = yield* invokeAction("node.batch", { calls: plan.calls });
-    if (receipt.status === "failed") {
-      return yield* Effect.fail(coded(receipt.code, receipt.message, receipt.details));
-    }
-  }
-  return {
-    groupId: group.id,
-    memberId: plan.memberId,
-    memberName: plan.memberName,
-    personId: plan.personId,
-    created: plan.kind === "create",
-  };
+  const target = members.find((m) => m.id === input.memberId);
+  if (target === undefined) return yield* Effect.fail(coded("not_found", `Member ${input.memberId} is not in group ${group.name}.`));
+  if (target.personId === person.id) return { groupId: group.id, memberId: target.id, memberName: target.name, personId: person.id, created: false };
+  const receipt = yield* invokeAction("node.update", {
+    id: target.id,
+    unsetProps: [{ field: KITTY_FIELDS.personId }],
+    setProps: [{ field: KITTY_FIELDS.personId, value: { t: "str", v: person.id } }],
+  });
+  if (receipt.status === "failed") return yield* Effect.fail(coded(receipt.code, receipt.message, receipt.details));
+  return { groupId: group.id, memberId: target.id, memberName: target.name, personId: person.id, created: false };
 });
 
-const unclaimEffect = Effect.fn("ext.kitty.unclaim")(function* (input: {
-  readonly groupId: string;
-  readonly memberId: string;
-}) {
+const unclaimEffect = Effect.fn("ext.kitty.unclaim")(function* (input: { readonly groupId: string; readonly memberId: string }) {
   const person = yield* currentPerson();
-  if (!isKnownPerson(person)) {
-    const plan = planUnclaimMember({
-      person,
-      group: { id: input.groupId, name: input.groupId, dates: "", currency: "EUR", memberIds: [] },
-      members: [],
-      memberId: input.memberId,
-    });
-    if (!plan.ok) return yield* Effect.fail(coded(plan.code, plan.message));
-  }
+  if (!isKnownPerson(person)) return yield* Effect.fail(coded("forbidden", NO_IDENTITY_MESSAGE));
   const { group, members } = yield* loadGroupContext(input.groupId);
-  const plan = planUnclaimMember({ person, group, members, memberId: input.memberId });
-  if (!plan.ok) {
-    return yield* Effect.fail(coded(plan.code, plan.message));
-  }
-  const only = plan.calls[0]!;
-  const receipt = yield* invokeAction(only.action, only.input);
-  if (receipt.status === "failed") {
-    return yield* Effect.fail(coded(receipt.code, receipt.message, receipt.details));
-  }
-  return {
-    groupId: group.id,
-    memberId: plan.memberId,
-    memberName: plan.memberName,
-    unclaimed: true,
-  };
+  const target = members.find((m) => m.id === input.memberId);
+  if (target === undefined) return yield* Effect.fail(coded("not_found", `Member ${input.memberId} is not in group ${group.name}.`));
+  if (target.personId === null) return yield* Effect.fail(coded("conflict", `${target.name} is not linked to anyone.`));
+  const receipt = yield* invokeAction("node.update", { id: target.id, unsetProps: [{ field: KITTY_FIELDS.personId }] });
+  if (receipt.status === "failed") return yield* Effect.fail(coded(receipt.code, receipt.message, receipt.details));
+  return { groupId: group.id, memberId: target.id, memberName: target.name, unclaimed: true };
 });
 
 export default definePlugin({
@@ -1432,25 +1392,15 @@ export default definePlugin({
             commit: (call) =>
               Effect.gen(function* () {
                 let knownGroupIds: NodeId[] = [];
-                if (
-                  commitTouchesMemberIdentity(call) &&
-                  call.invocation.actor === "human" &&
-                  isKnownPerson(call.invocation.person)
-                ) {
+                if (commitTouchesMemberIdentity(call) && call.invocation.actor === "human" && isKnownPerson(call.invocation.person)) {
                   const q = yield* invokeAction("graph.query", {
                     query: `[:find ?gid :where [?t :node/id ${JSON.stringify(KITTY_TAGS.group)}] [?g :f/sys.f.type ?t] [?g :node/id ?gid]]`,
                   });
                   if (q.status !== "succeeded") {
-                    return {
-                      decision: "deny" as const,
-                      rule: "kitty.ledger-integrity",
-                      message: `${KITTY_REFUSAL_PREFIX} Could not verify member identity uniqueness across groups.`,
-                    };
+                    return { decision: "deny" as const, rule: "kitty.ledger-integrity", message: `${KITTY_REFUSAL_PREFIX} Could not verify member identity uniqueness across groups.` };
                   }
                   const rows = (q.output as { readonly rows?: unknown[][] } | null)?.rows ?? [];
-                  knownGroupIds = rows
-                    .map((r) => r[0])
-                    .filter((id): id is NodeId => typeof id === "string");
+                  knownGroupIds = rows.map((r) => r[0]).filter((id): id is NodeId => typeof id === "string");
                 }
                 const refusal = kittyCommitRefusal(call, knownGroupIds);
                 return refusal === null

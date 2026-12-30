@@ -202,6 +202,10 @@ export const KITTY_STYLESHEET = `
 }
 .kitty-root .kitty-icon-btn:hover { background: var(--kitty-hover); color: var(--foreground); }
 
+.kitty-root .kitty-link-btn { border: 0; background: transparent; padding: 0; font-size: var(--type-label, 11px); color: var(--kitty-faint); }
+.kitty-root .kitty-link-btn:hover,
+.kitty-root .kitty-link-btn:focus-visible { text-decoration: underline; color: var(--kitty-muted); }
+
 .kitty-desktop-only {
   display: block;
   flex: 1;
@@ -314,6 +318,8 @@ export const KITTY_STYLESHEET = `
     width: 36px;
     height: 36px;
   }
+
+  .kitty-root .kitty-link-btn { padding: 12px 6px; margin: -12px -6px; }
 
   .kitty-root .kitty-phone-tab {
     min-height: 40px;

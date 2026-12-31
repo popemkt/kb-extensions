@@ -30,7 +30,7 @@ Author: `popemkt` · License: `MIT`
 
 ## Install and trust
 
-Update kb first. This version requires a server SDK with `validationChecks`. An older kb stops Kitty before any of its actions can run. Updating and trusting Kitty keeps existing links.
+Update kb to **protocol 21 or newer** before updating Kitty. Check with `kb --version --json`. Kitty needs the server's `validationChecks` support to protect the ledger. Updating and trusting Kitty keeps existing links.
 
 ```sh
 kb ext install kitty@kb

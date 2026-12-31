@@ -250,6 +250,7 @@ describe("Kitty money & split math", () => {
     expect(addShareTexts).toEqual(["Ana · 2 shares · €180.00", "Ben · 1 share · €90.00"]);
 
     const editBatch = buildEditExpenseBatch({
+      keepAsNotes: new Set(),
       expense: {
         id: "e.1",
         groupId: "g.1",

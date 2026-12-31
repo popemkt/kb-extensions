@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { KITTY_REFUSAL_PREFIX } from "../../extensions/kitty/kitty/guard.ts";
+import { KITTY_REFUSAL_PREFIX } from "../../extensions/kitty/kitty/check.ts";
 import { matchMemberForPerson } from "../../extensions/kitty/kitty/identity.ts";
 import { KITTY_FIELDS, KITTY_TAGS } from "../../extensions/kitty/kitty/model.ts";
 import {
@@ -14,7 +14,7 @@ import {
 const F = KITTY_FIELDS;
 const T = KITTY_TAGS;
 
-describe("Kitty claim, unclaim, concurrency, and guard rules (real kb)", () => {
+describe("Kitty claim, unclaim, concurrency, and link locks (real kb)", () => {
   let store: KittyTestStore;
 
   beforeAll(async () => {
@@ -39,7 +39,7 @@ describe("Kitty claim, unclaim, concurrency, and guard rules (real kb)", () => {
     expect(missing.status).toBe("failed");
     expect(missing.code).toBe("not_found");
 
-    // Occupied target: rejected by claim itself as conflict naming Ana (not a guard forbidden error)
+    // An occupied target names Ana in the conflict.
     const c2 = await store.call(BO_LOGIN, "ext.kitty.claim", { groupId: "g.stuff", memberId: "m.alex" });
     expect(c2.status).toBe("failed");
     expect(c2.code).toBe("conflict");
@@ -121,7 +121,7 @@ describe("Kitty claim, unclaim, concurrency, and guard rules (real kb)", () => {
       await store.call(ANA_LOGIN, "node.update", setAna, { asPage: false }),
     ]) {
       expect(res.status).toBe("failed");
-      expect(res.message).toContain(KITTY_REFUSAL_PREFIX);
+      expect(res.message).toContain("kitty.f.personId is locked by kitty");
     }
 
     // Existing link: Ana claims m.sam, then Bo, valid script, and agent try to overwrite or clear it -> refused by Kitty
@@ -136,7 +136,7 @@ describe("Kitty claim, unclaim, concurrency, and guard rules (real kb)", () => {
         await store.call(ANA_LOGIN, "node.update", payload, { caller: "program" }),
       ]) {
         expect(res.status).toBe("failed");
-        expect(res.message).toContain(KITTY_REFUSAL_PREFIX);
+        expect(res.message).toContain("kitty.f.personId is locked by kitty");
       }
     }
 
@@ -179,13 +179,13 @@ describe("Kitty claim, unclaim, concurrency, and guard rules (real kb)", () => {
     });
     expect(forgedNew.status).toBe("failed");
 
-    // Only a real node.putBack may bring a link back, not another call that carries its input
+    // Supplying an extra putBack payload cannot authorize a link.
     const props = { [F.personId]: [{ t: "str", v: ANA_ID }] };
     const input = { id: "m.forged", text: "Forged", parent: null, props: [{ field: F.personId, value: { t: "str", v: ANA_ID } }], nodes: [{ id: "m.forged", props }] };
     expect((await store.call(BO_LOGIN, "node.batch", { calls: [{ action: "node.add", input }] })).status).toBe("failed");
 
     expect((await store.call(ANA_LOGIN, "node.add", { id: "m.temp", text: "Temp", parent: null, tags: [T.member] })).status).toBe("succeeded");
-    expect((await store.call(ANA_LOGIN, "node.update", { id: "m.temp", setProps: [{ field: F.personId, value: { t: "str", v: ANA_ID } }] })).status).toBe("succeeded");
+    expect((await store.call(ANA_LOGIN, "node.update", { id: "m.temp", setProps: [{ field: F.personId, value: { t: "str", v: ANA_ID } }] })).status).toBe("failed");
     expect((await store.call(BO_LOGIN, "node.delete", { id: "m.temp" })).status).toBe("succeeded");
 
     const readdForged = await store.call(BO_LOGIN, "node.add", {

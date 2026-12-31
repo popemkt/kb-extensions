@@ -88,6 +88,14 @@ export interface KittyTestStore {
   stop(): Promise<void>;
 }
 
+export async function cli(store: KittyTestStore, ...args: string[]): Promise<ActionReceiptJson> {
+  const run = Bun.spawn([join(resolveKbSrc(), "bin/kb"), "--root", store.root, "--json", ...args], {
+    env: { ...process.env }, stderr: "pipe",
+  });
+  const [out, error] = await Promise.all([run.stdout.text(), run.stderr.text(), run.exited]);
+  return JSON.parse(out || error);
+}
+
 export const ANA_LOGIN = "ana@github";
 export const BO_LOGIN = "bo@github";
 export const ANA_ID = `tailscale:${ANA_LOGIN}`;
@@ -123,6 +131,8 @@ async function makeCannedAgentEntry(kbSrc: string, cannedAi: (input: unknown) =>
 }
 
 export async function openKittyStore(opts: {
+  readonly backend?: "jsonl" | "sqlite";
+  readonly manifest?: object;
   readonly people?: readonly string[];
   readonly local?: boolean;
   readonly seedGroup?: boolean;
@@ -151,10 +161,19 @@ export async function openKittyStore(opts: {
   activeCleanups.add(cleanup);
 
   try {
+    if (opts.backend) {
+      const runtime = join(kbSrc, "packages/app/runtime/src");
+      const { createStore } = await import(join(runtime, "store-selection.ts"));
+      const { bunFileSystemLayer } = await import(join(runtime, "platform.ts"));
+      await mkdir(root);
+      await Effect.runPromise(createStore(root, opts.backend).pipe(Effect.provide(bunFileSystemLayer)));
+    }
     const extDir = join(root, ".kb", "extensions");
     await mkdir(extDir, { recursive: true });
     await cp(join(KITTY_DIR, "kitty.ts"), join(extDir, "kitty.ts"));
-    await cp(join(KITTY_DIR, "kitty.manifest.json"), join(extDir, "kitty.manifest.json"));
+    const manifest = join(extDir, "kitty.manifest.json");
+    if (opts.manifest) await Bun.write(manifest, JSON.stringify(opts.manifest));
+    else await cp(join(KITTY_DIR, "kitty.manifest.json"), manifest);
     await cp(join(KITTY_DIR, "kitty.page.tsx"), join(extDir, "kitty.page.tsx"));
     await cp(join(KITTY_DIR, "kitty"), join(extDir, "kitty"), { recursive: true });
 

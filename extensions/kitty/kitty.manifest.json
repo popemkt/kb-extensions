@@ -1,9 +1,35 @@
 {
-  "description": "Shared group expenses with rules-first AI capture, receipt scan, audit trail, and minimal settle-up.",
+  "description": "Share expenses, scan receipts and settle up. Kitty requires kb protocol 21 or newer. Update kb first.",
   "author": "popemkt",
   "homepage": "https://github.com/popemkt/kb-extensions/tree/main/extensions/kitty",
   "repository": "https://github.com/popemkt/kb-extensions",
   "license": "MIT",
+  "locks": {
+    "fields": { "kitty.f.personId": { "edit": "unclaim" } },
+    "tags": {
+      "kitty.tag.expense": {
+        "parts": ["node", "values"],
+        "fields": [
+          "kitty.f.date", "kitty.f.amount", "kitty.f.origAmount", "kitty.f.origCurrency",
+          "kitty.f.fxRate", "kitty.f.fxDate", "kitty.f.fxSource", "kitty.f.payer",
+          "kitty.f.category", "kitty.f.kind", "kitty.f.status", "kitty.f.voided", "kitty.f.createdBy"
+        ]
+      },
+      "kitty.tag.share": {
+        "parts": ["node", "values"],
+        "fields": [
+          "kitty.f.expense", "kitty.f.member", "kitty.f.weight", "kitty.f.exactAmount", "kitty.f.shareAmount"
+        ]
+      },
+      "kitty.tag.edit": {
+        "parts": ["node", "values"],
+        "fields": [
+          "kitty.f.expense", "kitty.f.editWho", "kitty.f.editWhoName", "kitty.f.editWhen",
+          "kitty.f.editVia", "kitty.f.editChanges", "kitty.f.editPrompt", "kitty.f.editKind", "kitty.f.revertsEdit"
+        ]
+      }
+    }
+  },
   "capabilities": {
     "network": { "hosts": ["api.frankfurter.dev"] },
     "storage": [],

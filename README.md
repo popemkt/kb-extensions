@@ -8,7 +8,7 @@ browse it under Settings → Extensions → Add extension, or with
 | --- | --- |
 | [`binary-orbits`](extensions/binary-orbits) | Page-head backdrops: a spiral galaxy that answers the pointer and bursts on a click, and the classic binary orbit |
 | [`link-to`](extensions/link-to) | "Link to a topic…" in the node menu: a command and a picker step written as data |
-| [`rating`](extensions/rating) | A field type, stars: drawn as five stars, stored as a number, its form held by a commit guard |
+| [`rating`](extensions/rating) | A field type, stars: drawn as five stars, stored as a number, checked on every new value |
 | [`outline-keys`](extensions/outline-keys) | Keys for the outline: Alt-↑/↓ move a row, and ⌘⇧S stars it |
 | [`callout`](extensions/callout) | Rows tagged #callout drawn as a callout: a tinted box with a mark, around the row's own text |
 | [`kitty`](extensions/kitty) | Shared group expenses with rules-first AI capture, receipt scan, audit trail, and minimal settle-up |
@@ -86,7 +86,7 @@ scripts/check                the checks CI runs
 
 `scripts/check` runs kb's own gates over every extension:
 
-1. Each index lists each directory of its own once (`extensions/`, `samples/`). Every entry is pinned to a full commit of this branch, and the bytes checked are exactly that commit's: no later edits, staged or not, and no untracked files in its directory.
+1. Each index lists each directory of its own once (`extensions/`, `samples/`). On release, each extension must match its pinned commit exactly. In a pull request with an unchanged index, CI checks those pins against the base commit and tests the candidate from the pull request. Both paths reject uncommitted and untracked files inside extension directories.
 2. `kb ext validate` admits all of them together in a scratch store. Each server
    half must import and its declaration must fold. Each page half must bundle.
    No two may clash.
@@ -99,6 +99,8 @@ kb at a pinned commit. Locally, you need `bun`, `jq` and a kb checkout:
 ```sh
 bun install
 KB=/path/to/kb/bin/kb scripts/check
+# To test a committed candidate before changing the index
+KB=/path/to/kb/bin/kb PR_BASE=$(git merge-base HEAD origin/main) scripts/check
 ```
 
 ## Adding an extension

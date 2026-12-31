@@ -4,7 +4,7 @@
 #      marketplace (kb-marketplace.json) those under extensions/, and the
 #      samples marketplace (samples/kb-marketplace.json) those under
 #      samples/. Each entry is pinned to a full commit of this branch, and
-#      the bytes checked here are exactly that commit's;
+#      the published bytes are exactly that commit's;
 #   2. `kb ext validate` admits every extension of both, together, in a
 #      scratch store: its server half imports and its declaration folds,
 #      its page half bundles, and no two clash;
@@ -24,7 +24,11 @@ fail() { echo "check: $*" >&2; exit 1; }
 repo=$(git -C "$here" remote get-url origin 2>/dev/null | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##' || true)
 # One index and the directory whose extensions it lists, relative to the repository.
 check_index() {
-  local index="$here/$1" dir=$2
+  local index="$here/$1" dir=$2 published=HEAD
+  # Only a PR with an unchanged index can test a candidate ahead of its pin.
+  if [[ -n ${PR_BASE:-} ]] && git -C "$here" diff --quiet "$PR_BASE" HEAD -- "$1"; then
+    published=$PR_BASE
+  fi
   jq -e '.version == 1 and (.name | type == "string") and (.extensions | type == "array")' "$index" >/dev/null ||
     fail "$1 is not a version 1 index"
   local listed present
@@ -36,10 +40,9 @@ check_index() {
     [ -f "$here/$path/$name.ts" ] || fail "$name: no server entry $path/$name.ts"
     [[ $rev =~ ^[0-9a-f]{40}$ ]] || fail "$name: not pinned to a full commit id (source.rev: '$rev')"
     [ "$github" = "$repo" ] || fail "$name: pinned to $github, not this repository ($repo)"
-    git -C "$here" merge-base --is-ancestor "$rev" HEAD || fail "$name: pin $rev is not in this branch's history"
-    # What is checked below is the working tree, so it must be exactly the pinned bytes: committed, staged or not.
-    git -C "$here" diff --quiet "$rev" HEAD -- "$path" || fail "$name: $path changed since its pin $rev; pin the commit that changed it"
-    git -C "$here" diff --quiet "$rev" -- "$path" || fail "$name: $path differs from its pin $rev in the working tree"
+    git -C "$here" merge-base --is-ancestor "$rev" "$published" || fail "$name: pin $rev is not in this branch's history"
+    git -C "$here" diff --quiet "$rev" "$published" -- "$path" || fail "$name: $path changed since its pin $rev; pin the commit that changed it"
+    git -C "$here" diff --quiet HEAD -- "$path" || fail "$name: $path has uncommitted changes"
     [ -z "$(git -C "$here" ls-files --others -- "$path")" ] || fail "$name: $path holds files outside git; the pin $rev does not serve them"
   done < <(jq -r '.extensions[] | [.name, (.source.github // ""), .source.path, (.source.rev // "")] | join("|")' "$index")
 }

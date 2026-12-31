@@ -8,6 +8,7 @@ import {
   fromMinorUnits,
   toMinorUnits,
 } from "../money.ts";
+import { beforeEdit, isExpenseEdit } from "../ledger.ts";
 import { UNKNOWN_SELF_MESSAGE } from "../identity.ts";
 import {
   KITTY_CATEGORIES,
@@ -31,7 +32,7 @@ import {
   type LedgerSortKey,
 } from "../search.ts";
 import { ClaimLine, KittyChatPanel, type DraftOut } from "./KittyChatPanel.tsx";
-import { setKittyUiFocus, useDropWhenYouChange, useKittyAiAvailable, useKittyGroupData, useKittyIdentityActions } from "./hooks.ts";
+import { setKittyUiFocus, undoLatest, useDropWhenYouChange, useKittyAiAvailable, useKittyGroupData, useKittyIdentityActions } from "./hooks.ts";
 import {
   ChevronLeftIcon,
   CloseIcon,
@@ -128,9 +129,9 @@ function AskToEdit({ expense, you, placeholder, baseCurrency, nameOf, refresh, s
       act: "Undo",
       go: editId
         ? () => {
-            void invokeAction("ext.kitty.revert", { expenseId, editId }).then(() => {
+            void undoLatest(expenseId, editId, voided).then((result) => {
               refresh();
-              setToast(null);
+              setToast(result.status === "succeeded" ? null : { text: result.message });
             });
           }
         : undefined,
@@ -269,9 +270,11 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
   const [addingMember, setAddingMember] = useState(false);
   const [newMemberName, setNewMemberName] = useState("");
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [preview, setPreview] = useState<{ editId: NodeId; latestEditId: NodeId; text: string } | null>(null);
   const desktopScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    setPreview(null);
     setKittyUiFocus({ groupId: groupId ?? null, expenseId: selectedExpId });
     if (desktopScrollRef.current) {
       desktopScrollRef.current.scrollTop = 0;
@@ -421,12 +424,9 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
       "Undo",
       out.editId
         ? () => {
-            void invokeAction("ext.kitty.revert", {
-              expenseId: expense.id,
-              editId: out.editId!,
-            }).then(() => {
+            void undoLatest(expense.id, out.editId!).then((result) => {
               refresh();
-              setToast(null);
+              setToast(result.status === "succeeded" ? null : { text: result.message });
             });
           }
         : undefined,
@@ -528,9 +528,32 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
   const askEditPlaceholder = `e.g. "make it 60/40 ${firstHintMember}/${secondHintMember}", "${secondHintMember} wasn’t there", "it was 52"`;
 
   const renderExpenseDetail = (exp: KittyExpense, isSheet: boolean) => {
-    const revertedIds = new Set(
-      exp.edits.map((ed) => ed.revertsEditId).filter((id): id is NodeId => id !== null),
-    );
+    const latest = exp.edits.find(isExpenseEdit);
+    const goBack = async (editId: NodeId, latestEditId: NodeId) => {
+      setPreview(null);
+      const result = await invokeAction("ext.kitty.revert", { expenseId: exp.id, editId, latestEditId });
+      refresh();
+      showToast(result.status === "succeeded" ? `Updated ${exp.description}.` : result.message);
+    };
+    const previewReturn = (editId: NodeId) => {
+      const back = beforeEdit(exp, editId);
+      if (!back) return;
+      if (back.unchanged) {
+        setPreview(null);
+        showToast("This expense already has those values.");
+        return;
+      }
+      const split = back.patch.shares.map(({ memberId, amount }) =>
+        `${nameOf(memberId)} ${formatMinor(amount, baseCurrency)}`);
+      const count = back.later === 1 ? "1 later edit" : `${back.later} later edits`;
+      const payer = back.patch.payerId;
+      const paidBy = payer && payer !== exp.payerId ? `${nameOf(payer)} paid ` : "";
+      setPreview({
+        editId,
+        latestEditId: back.latestEditId,
+        text: `Takes back ${count} too. ${paidBy}${formatMinor(back.amount, baseCurrency)}, ${new Intl.ListFormat("en").format(split)}.`,
+      });
+    };
     const totalWeight = exp.shares.reduce((acc, s) => acc + (s.weight ?? 1), 0) || 1;
     const myShareAmt =
       callerMemberId !== null
@@ -666,22 +689,12 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
                     }).then((r) => {
                       if (r.status === "succeeded") {
                         refresh();
-                        const editId = (r.output as { readonly editId?: string }).editId;
-                        showToast(
-                          `Voided ${exp.description}.`,
-                          "Undo",
-                          editId
-                            ? () => {
-                                void invokeAction("ext.kitty.revert", {
-                                  expenseId: exp.id,
-                                  editId,
-                                }).then(() => {
-                                  refresh();
-                                  setToast(null);
-                                });
-                              }
-                            : undefined,
-                        );
+                        showToast(`Voided ${exp.description}.`, "Restore", () => {
+                          void invokeAction("ext.kitty.restore", { expenseId: exp.id }).then((result) => {
+                            refresh();
+                            setToast(result.status === "succeeded" ? null : { text: result.message });
+                          });
+                        });
                       }
                     });
                   }}
@@ -1072,7 +1085,7 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
               Edits ({exp.edits.length})
             </h2>
             {exp.edits.map((rec) => {
-              const isReverted = revertedIds.has(rec.id);
+              const newest = rec.id === latest?.id;
               return (
                 <div
                   key={rec.id}
@@ -1082,10 +1095,10 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
                     gap: "10px",
                     padding: "9px 0",
                     borderBottom: "1px solid var(--kitty-hairline)",
-                    opacity: isReverted ? 0.55 : 1,
+                    flexWrap: "wrap",
                   }}
                 >
-                  <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ flex: "1 1 180px", minWidth: 0 }}>
                     <div style={{ fontSize: "var(--type-ui, 13px)", fontWeight: 500, lineHeight: 1.4 }}>
                       {formatEditSummary(rec.summary)}
                     </div>
@@ -1107,43 +1120,36 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
                     </div>
                     {rec.prompt && (
                       <div style={{ marginTop: "3px", fontSize: "var(--type-meta, 12px)", color: "var(--kitty-muted)" }}>
-                        {rec.via === "agent" ? `Asked: “${rec.prompt}”` : rec.prompt}
+                        {rec.via === "agent" ? `Asked: “${rec.prompt}”` : formatEditSummary(rec.prompt)}
                       </div>
                     )}
                   </div>
-                  {!isReverted ? (
+                  {preview?.editId === rec.id ? (
+                    <div style={{ flexBasis: "100%" }}>
+                      <div role="status" style={{ marginBottom: "6px" }}>{preview.text}</div>
+                      <button type="button" className="kitty-btn-primary" onClick={() => void goBack(rec.id, preview.latestEditId)}>
+                        Go back
+                      </button>{" "}
+                      <button type="button" className="kitty-btn" onClick={() => setPreview(null)}>Cancel</button>
+                    </div>
+                  ) : isExpenseEdit(rec) && (
                     <button
                       type="button"
                       className="kitty-btn"
-                      style={{ padding: "4px 8px", flex: "none" }}
-                      onClick={() => {
-                        void invokeAction("ext.kitty.revert", {
-                          expenseId: exp.id,
-                          editId: rec.id,
-                        }).then((r) => {
-                          if (r.status === "succeeded") {
-                            refresh();
-                            showToast(`Reverted on ${exp.description}. The revert is its own #kitty-edit.`);
-                          } else {
-                            showToast(r.message);
-                          }
-                        });
-                      }}
+                      onClick={() => newest ? void goBack(rec.id, rec.id) : previewReturn(rec.id)}
                     >
                       <UndoIcon size={12} />
-                      <span>Revert</span>
+                      {newest ? "Undo" : "Go back to before this"}
                     </button>
-                  ) : (
-                    <span style={{ fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)", flex: "none" }}>
-                      reverted
-                    </span>
                   )}
                 </div>
               );
             })}
-            <p style={{ marginTop: "8px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)" }}>
-              Every change writes a #kitty-edit child in the same transaction. Reverting adds a new record.
-            </p>
+            {latest && (
+              <p style={{ marginTop: "8px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)" }}>
+                Going back adds one edit. You can undo it here.
+              </p>
+            )}
           </section>
         </div>
       </div>

@@ -1,9 +1,10 @@
 /**
  * Kitty: shared group expenses as plain kb nodes, settled in the fewest transfers.
- * Server half: seeds the six Kitty tags, fields, settings, and views; guards every
- * write to enforce ledger integrity; and registers draft, add, edit, revert, void,
+ * Server half: seeds the six Kitty tags, fields, settings, and views; checks ledger
+ * writes and registers draft, add, edit, revert, void,
  * restore, settle, ask, and whoami actions.
  */
+import * as sdk from "kb-ext-sdk";
 import {
   ActionPoint,
   Effect,
@@ -13,7 +14,6 @@ import {
   declarationPlugin,
   definePlugin,
   extensionNamespace,
-  guardAction,
   invokeAction,
   provideAction,
   type ActionSchema,
@@ -30,7 +30,6 @@ import {
   pickAskQueryByRules,
 } from "./kitty/ai.ts";
 import { resolveFxRate } from "./kitty/fx.ts";
-import { kittyCommitRefusal } from "./kitty/guard.ts";
 import {
   CLAIM_CALLERS,
   NO_IDENTITY_MESSAGE,
@@ -41,6 +40,7 @@ import {
   matchMemberForPerson,
 } from "./kitty/identity.ts";
 import {
+  beforeEdit,
   boolPropOf,
   buildAddExpenseBatch,
   buildEditExpenseBatch,
@@ -51,6 +51,7 @@ import {
   nodeHasTag,
   normalizeEditPatch,
   rememberedFxRates,
+  sharesWithNotes,
   strPropOf,
   type RawNodeLike,
 } from "./kitty/ledger.ts";
@@ -84,6 +85,8 @@ import {
   type KittyGroup,
   type KittyMember,
 } from "./kitty/schema.ts";
+
+if (sdk.validationChecks !== true) throw new Error("Kitty needs a newer kb: update kb first");
 
 export { declaration };
 
@@ -268,7 +271,8 @@ const loadGroupContext = Effect.fn("kitty.loadGroupContext")(function* (groupId:
 });
 
 const loadExpenseWithParentGroup = Effect.fn("kitty.loadExpense")(function* (expenseId: NodeId) {
-  const { root, map } = yield* getSubtree(expenseId, 1);
+  // Include the share rows' own children before deciding whether a row can go.
+  const { root, map } = yield* getSubtree(expenseId, 2);
   if (!nodeHasTag(root, KITTY_TAGS.expense)) {
     return yield* Effect.fail(coded("invalid_input", `Node ${expenseId} is not tagged #kitty-expense`));
   }
@@ -286,7 +290,7 @@ const loadExpenseWithParentGroup = Effect.fn("kitty.loadExpense")(function* (exp
     const firstId = rows?.[0]?.[0];
     if (typeof firstId === "string") {
       groupId = firstId;
-      const gCtx = yield* loadGroupContext(firstId);
+      const gCtx = yield* loadGroupMembers(firstId, 0);
       members = gCtx.members;
       baseCurrency = gCtx.group.currency;
     }
@@ -302,7 +306,13 @@ const loadExpenseWithParentGroup = Effect.fn("kitty.loadExpense")(function* (exp
   if (expense === null) {
     return yield* Effect.fail(coded("internal", `Could not decode expense ${expenseId}`));
   }
-  return { expense, groupId, members, baseCurrency };
+  const keepAsNotes = sharesWithNotes(expense, map, memberNames, baseCurrency);
+  if (keepAsNotes.size > 0) {
+    const trash = yield* invokeAction("trash.list", {});
+    if (trash.status === "failed") return yield* Effect.fail(coded(trash.code, trash.message, trash.details));
+    if ((trash.output as { on: boolean }).on) keepAsNotes.clear();
+  }
+  return { expense, groupId, members, baseCurrency, keepAsNotes };
 });
 
 // ---- Action input schemas ----
@@ -395,6 +405,7 @@ const RevertInputSchema = makeActionSchema(
   Schema.Struct({
     expenseId: Schema.String,
     editId: Schema.String,
+    latestEditId: Schema.optional(Schema.String),
   }),
 );
 
@@ -865,7 +876,8 @@ interface EditInput {
 }
 
 const editEffect = Effect.fn("ext.kitty.edit")(function* (input: EditInput) {
-  const { expense, groupId, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  const context = yield* loadExpenseWithParentGroup(input.expenseId);
+  const { expense, groupId, members, baseCurrency } = context;
   if (groupId === null) {
     return yield* Effect.fail(
       coded("invalid_input", `Expense ${expense.id} is not attached to a #kitty-group`),
@@ -887,7 +899,7 @@ const editEffect = Effect.fn("ext.kitty.edit")(function* (input: EditInput) {
   }
 
   const batch = buildEditExpenseBatch({
-    expense,
+    ...context,
     patch: normalized.patch,
     kind: "edit",
     via: input.via ?? "person",
@@ -895,8 +907,6 @@ const editEffect = Effect.fn("ext.kitty.edit")(function* (input: EditInput) {
     whoName,
     when: nowIso(),
     prompt: input.prompt ?? null,
-    members,
-    baseCurrency,
   });
 
   if (batch === null) {
@@ -919,60 +929,21 @@ const editEffect = Effect.fn("ext.kitty.edit")(function* (input: EditInput) {
 const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
   readonly expenseId: string;
   readonly editId: string;
+  readonly latestEditId?: string;
 }) {
-  const { expense, groupId, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  const context = yield* loadExpenseWithParentGroup(input.expenseId);
+  const { expense, groupId, members } = context;
   if (groupId === null) {
     return yield* Effect.fail(
       coded("invalid_input", `Expense ${expense.id} is not attached to a #kitty-group`),
     );
   }
-  const target = expense.edits.find((ed) => ed.id === input.editId);
-  if (target === undefined) {
-    return yield* Effect.fail(coded("not_found", `Edit record ${input.editId} not found on expense ${expense.id}`));
+  const back = beforeEdit(expense, input.editId);
+  if (!back) {
+    return yield* Effect.fail(coded("not_found", `Expense edit ${input.editId} not found on ${expense.id}`));
   }
-
-  const patch: {
-    description?: string;
-    date?: string;
-    amount?: number;
-    origAmount?: number;
-    origCurrency?: string;
-    fxRate?: number;
-    fxDate?: string;
-    fxSource?: FxRateSource;
-    payerId?: NodeId;
-    category?: ExpenseCategory;
-    voided?: boolean;
-    shares?: readonly { readonly memberId: NodeId; readonly weight: number }[];
-  } = {};
-
-  for (const ch of target.changes) {
-    if (ch.field === "description" && typeof ch.old === "string") patch.description = ch.old;
-    else if (ch.field === "date" && typeof ch.old === "string") patch.date = ch.old;
-    else if (ch.field === "amount" && typeof ch.old === "number") patch.amount = ch.old;
-    else if (ch.field === "origAmount" && typeof ch.old === "number") patch.origAmount = ch.old;
-    else if (ch.field === "origCurrency" && typeof ch.old === "string") patch.origCurrency = ch.old;
-    else if (ch.field === "fxRate" && typeof ch.old === "number") patch.fxRate = ch.old;
-    else if (ch.field === "fxDate" && typeof ch.old === "string") patch.fxDate = ch.old;
-    else if (
-      ch.field === "fxSource" &&
-      (ch.old === "frankfurter" ||
-        ch.old === "group-last" ||
-        ch.old === "manual" ||
-        ch.old === "same-currency")
-    ) {
-      patch.fxSource = ch.old;
-    }
-    else if (ch.field === "payerId" && typeof ch.old === "string") patch.payerId = ch.old;
-    else if (ch.field === "category" && typeof ch.old === "string") {
-      patch.category = ch.old as ExpenseCategory;
-    } else if (ch.field === "voided" && typeof ch.old === "boolean") patch.voided = ch.old;
-    else if (ch.field === "shares" && typeof ch.old === "object" && ch.old !== null) {
-      patch.shares = Object.entries(ch.old as Record<string, number>).map(([memberId, weight]) => ({
-        memberId,
-        weight: Number(weight) > 0 ? Number(weight) : 1,
-      }));
-    }
+  if (input.latestEditId !== undefined && input.latestEditId !== back.latestEditId) {
+    return yield* Effect.fail(coded("conflict", "The expense changed. Check Edits again before going back."));
   }
 
   const person = yield* currentPerson();
@@ -980,17 +951,15 @@ const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
   const whoName = callerMember?.name ?? person?.name ?? "Person";
 
   const batch = buildEditExpenseBatch({
-    expense,
-    patch,
+    ...context,
+    patch: back.patch,
     kind: "revert",
     via: "person",
     whoId: callerMember?.id ?? null,
     whoName,
     when: nowIso(),
-    prompt: `Reverted: ${target.summary}`,
-    revertsEditId: target.id,
-    members,
-    baseCurrency,
+    prompt: back.later ? `Went back ${back.later + 1} edits` : "Undid the last edit",
+    revertsEditId: input.editId,
   });
 
   if (batch === null) {
@@ -1005,7 +974,7 @@ const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
   return {
     expenseId: expense.id,
     editId: batch.editId,
-    revertedEditId: target.id,
+    revertedEditId: input.editId,
     changes: batch.changes,
     summary: batch.summary,
   };
@@ -1016,7 +985,8 @@ const voidEffect = Effect.fn("ext.kitty.void")(function* (input: {
   readonly via?: EditVia;
   readonly prompt?: string;
 }) {
-  const { expense, groupId, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  const context = yield* loadExpenseWithParentGroup(input.expenseId);
+  const { expense, groupId, members } = context;
   if (groupId === null) {
     return yield* Effect.fail(
       coded("invalid_input", `Expense ${expense.id} is not attached to a #kitty-group`),
@@ -1030,7 +1000,7 @@ const voidEffect = Effect.fn("ext.kitty.void")(function* (input: {
   const whoName = callerMember?.name ?? person?.name ?? "Person";
 
   const batch = buildEditExpenseBatch({
-    expense,
+    ...context,
     patch: { voided: true },
     kind: "void",
     via: input.via ?? "person",
@@ -1038,8 +1008,6 @@ const voidEffect = Effect.fn("ext.kitty.void")(function* (input: {
     whoName,
     when: nowIso(),
     prompt: input.prompt ?? null,
-    members,
-    baseCurrency,
   });
   if (batch === null) {
     return yield* Effect.fail(coded("conflict", `Expense ${expense.id} is already voided`));
@@ -1057,7 +1025,8 @@ const restoreEffect = Effect.fn("ext.kitty.restore")(function* (input: {
   readonly via?: EditVia;
   readonly prompt?: string;
 }) {
-  const { expense, groupId, members, baseCurrency } = yield* loadExpenseWithParentGroup(input.expenseId);
+  const context = yield* loadExpenseWithParentGroup(input.expenseId);
+  const { expense, groupId, members } = context;
   if (groupId === null) {
     return yield* Effect.fail(
       coded("invalid_input", `Expense ${expense.id} is not attached to a #kitty-group`),
@@ -1071,7 +1040,7 @@ const restoreEffect = Effect.fn("ext.kitty.restore")(function* (input: {
   const whoName = callerMember?.name ?? person?.name ?? "Person";
 
   const batch = buildEditExpenseBatch({
-    expense,
+    ...context,
     patch: { voided: false },
     kind: "restore",
     via: input.via ?? "person",
@@ -1079,8 +1048,6 @@ const restoreEffect = Effect.fn("ext.kitty.restore")(function* (input: {
     whoName,
     when: nowIso(),
     prompt: input.prompt ?? null,
-    members,
-    baseCurrency,
   });
   if (batch === null) {
     return yield* Effect.fail(coded("conflict", `Expense ${expense.id} is not voided`));
@@ -1364,13 +1331,21 @@ const claimEffect = Effect.fn("ext.kitty.claim")(function* (input: { readonly gr
   const target = members.find((m) => m.id === input.memberId);
   if (target === undefined) return yield* Effect.fail(coded("not_found", `Member ${input.memberId} is not in group ${group.name}.`));
   if (target.personId === person.id) return { groupId: group.id, memberId: target.id, memberName: target.name, personId: person.id, created: false };
-  if (target.personId !== null) return yield* Effect.fail(coded("conflict", `${target.name} is already claimed by ${displayPersonId(target.personId)}.`));
+  const occupied = (id: string) => coded("conflict", `${target.name} is already claimed by ${displayPersonId(id)}.`);
+  if (target.personId !== null) return yield* Effect.fail(occupied(target.personId));
   if (existingMine !== undefined) return yield* Effect.fail(coded("conflict", `You are already linked to ${existingMine.name} in ${group.name}.`));
-  yield* writeOrFail("node.update", {
+  const claim = yield* invokeAction("node.update", {
     id: target.id,
-    unsetProps: [{ field: KITTY_FIELDS.personId }],
+    requireUnset: [KITTY_FIELDS.personId],
     setProps: [{ field: KITTY_FIELDS.personId, value: { t: "str", v: person.id } }],
   });
+  if (claim.status === "failed") {
+    if (claim.code === "conflict") {
+      const winner = decodeMember((yield* getSubtree(target.id, 0)).root).personId;
+      if (winner !== null) return yield* Effect.fail(occupied(winner));
+    }
+    return yield* Effect.fail(coded(claim.code, claim.message, claim.details));
+  }
   return { groupId: group.id, memberId: target.id, memberName: target.name, personId: person.id, created: false };
 });
 
@@ -1380,7 +1355,10 @@ const unclaimEffect = Effect.fn("ext.kitty.unclaim")(function* (input: { readonl
   const { group, members } = yield* loadGroupMembers(input.groupId);
   const mine = members.filter((m) => m.personId === person.id);
   if (mine.length === 0) return yield* Effect.fail(coded("conflict", `You are not linked to any member in ${group.name}.`));
-  yield* writeOrFail("node.batch", { calls: mine.map((m) => ({ action: "node.update", input: { id: m.id, unsetProps: [{ field: KITTY_FIELDS.personId }] } })) });
+  const link = { field: KITTY_FIELDS.personId, value: { t: "str", v: person.id } };
+  yield* writeOrFail("node.batch", {
+    calls: mine.map(({ id }) => ({ action: "node.update", input: { id, unsetProps: [link] } })),
+  });
   return { groupId: group.id, memberIds: mine.map((m) => m.id), unclaimed: true };
 });
 
@@ -1391,21 +1369,6 @@ export default definePlugin({
     Effect.all(
       [
         ctx.plugin(declarationPlugin(declaration)),
-        guardAction(
-          ctx,
-          "every write",
-          {
-            commit: (call) => {
-              const refusal = kittyCommitRefusal(call);
-              return Effect.succeed(
-                refusal === null
-                  ? { decision: "allow" as const }
-                  : { decision: "deny" as const, rule: "kitty.ledger-integrity", message: refusal },
-              );
-            },
-          },
-          "ledger-integrity",
-        ),
         ctx.contribute(
           ActionPoint,
           provideAction({
@@ -1450,9 +1413,9 @@ export default definePlugin({
           ActionPoint,
           provideAction({
             id: "revert",
-            title: "Revert a Kitty edit record",
+            title: "Go back to before a Kitty edit",
             description:
-              "Undo a previous #kitty-edit by applying its inverse changes and recording a new revert #kitty-edit in the same transaction. Requires a person's approval.",
+              "Take back this expense edit and all later edits as one new #kitty-edit. Void, restore and member links stay as they are. Pass latestEditId to guard against unseen edits. Requires a person's approval.",
             mode: { kind: "write", approval: "required" },
             inputSchema: RevertInputSchema,
             outputSchema: AnyOutputSchema,

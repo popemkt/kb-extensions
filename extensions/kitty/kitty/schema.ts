@@ -8,12 +8,14 @@ import {
   type NodeId,
   type PropValue,
 } from "kb-ext-sdk";
+import { kittyRefusal } from "./check.ts";
 import {
   KITTY_EXTENSION_NAME,
   KITTY_EXTENSION_NODE,
   KITTY_FIELDS,
   KITTY_SETTINGS,
   KITTY_TAGS,
+  LEDGER_FIELDS,
 } from "./model.ts";
 
 export * from "./model.ts";
@@ -93,38 +95,10 @@ function seedKittyNodes(at: string): readonly KbNode[] {
     // Tags
     seedTag(T.group, "kitty-group", "#eab308", [F.dates, F.currency, F.members], at),
     seedTag(T.member, "kitty-member", "#06b6d4", [F.personId, F.payHandle], at),
-    seedTag(
-      T.expense,
-      "kitty-expense",
-      "#8b5cf6",
-      [
-        F.date,
-        F.amount,
-        F.origAmount,
-        F.origCurrency,
-        F.fxRate,
-        F.fxDate,
-        F.fxSource,
-        F.payer,
-        F.category,
-        F.via,
-        F.kind,
-        F.status,
-        F.voided,
-        F.receipt,
-        F.createdBy,
-      ],
-      at,
-    ),
-    seedTag(T.share, "kitty-share", "#22c55e", [F.expense, F.member, F.weight, F.exactAmount, F.shareAmount], at),
+    seedTag(T.expense, "kitty-expense", "#8b5cf6", LEDGER_FIELDS.expense, at),
+    seedTag(T.share, "kitty-share", "#22c55e", LEDGER_FIELDS.share, at),
     seedTag(T.item, "kitty-item", "#f97316", [F.itemAmount, F.itemMembers], at),
-    seedTag(
-      T.edit,
-      "kitty-edit",
-      "#ec4899",
-      [F.expense, F.editWho, F.editWhoName, F.editWhen, F.editVia, F.editChanges, F.editPrompt, F.editKind, F.revertsEdit],
-      at,
-    ),
+    seedTag(T.edit, "kitty-edit", "#ec4899", LEDGER_FIELDS.edit, at),
 
     // Group fields
     seedField(F.dates, "Dates", "sys.ft.text", "one", at),
@@ -212,6 +186,15 @@ export const declaration = defineExtension({
   name: KITTY_EXTENSION_NAME,
   label: "Kitty",
   seed: seedKittyNodes,
+  graph: {
+    check: {
+      kind: "validation",
+      decide(write) {
+        const message = kittyRefusal(write);
+        return message === null ? null : { code: "forbidden", rule: "kitty.ledger-integrity", message };
+      },
+    },
+  },
   declaredOptions: [
     {
       kind: FIELD_TYPE_OPTIONS,

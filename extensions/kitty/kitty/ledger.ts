@@ -3,6 +3,8 @@ import { computeWeightedShares, convertMinorUnits, formatMinor, fromMinorUnits }
 import {
   KITTY_FIELDS,
   KITTY_TAGS,
+  LEDGER_FIELDS,
+  type DraftShareSpec,
   type EditKind,
   type EditVia,
   type ExpenseCategory,
@@ -89,6 +91,7 @@ export function decodeShare(node: RawNodeLike): KittyShare | null {
   if (memberId === undefined || amount === undefined) return null;
   return {
     id: node.id,
+    expenseId: refPropOf(node, KITTY_FIELDS.expense) ?? null,
     memberId,
     weight: numPropOf(node, KITTY_FIELDS.weight) ?? null,
     exactAmount: numPropOf(node, KITTY_FIELDS.exactAmount) ?? null,
@@ -149,16 +152,12 @@ export function decodeEditRecord(
   };
 }
 
-export function decodeExpense(
+/** Both the ledger and its write check classify a child in the same order. */
+export function expenseRows(
   node: RawNodeLike,
-  groupId: NodeId | null,
   childLookup: (id: NodeId) => RawNodeLike | undefined,
-  memberLookup: (id: NodeId) => string | undefined,
-): KittyExpense | null {
-  const amount = numPropOf(node, KITTY_FIELDS.amount);
-  const payerId = refPropOf(node, KITTY_FIELDS.payer);
-  if (amount === undefined || payerId === undefined) return null;
-
+  memberLookup: (id: NodeId) => string | undefined = () => undefined,
+) {
   const shares: KittyShare[] = [];
   const items: KittyReceiptItem[] = [];
   const edits: KittyEditRecord[] = [];
@@ -176,7 +175,26 @@ export function decodeExpense(
     }
   }
 
-  edits.sort((a, b) => b.when.localeCompare(a.when) || b.id.localeCompare(a.id));
+  return { shares, items, edits };
+}
+
+export function expenseStatusOf(node: RawNodeLike): ExpenseStatus {
+  return strPropOf(node, KITTY_FIELDS.status) === "draft" ? "draft" : "confirmed";
+}
+
+export function decodeExpense(
+  node: RawNodeLike,
+  groupId: NodeId | null,
+  childLookup: (id: NodeId) => RawNodeLike | undefined,
+  memberLookup: (id: NodeId) => string | undefined,
+): KittyExpense | null {
+  const amount = numPropOf(node, KITTY_FIELDS.amount);
+  const payerId = refPropOf(node, KITTY_FIELDS.payer);
+  if (amount === undefined || payerId === undefined) return null;
+
+  const { shares, items, edits } = expenseRows(node, childLookup, memberLookup);
+  // Edit children are appended. For edits in the same millisecond, the last child wins.
+  edits.reverse().sort((a, b) => b.when.localeCompare(a.when));
 
   const catRaw = strPropOf(node, KITTY_FIELDS.category) ?? "Other";
   const category = (
@@ -191,8 +209,7 @@ export function decodeExpense(
       : "chat";
   const kindRaw = strPropOf(node, KITTY_FIELDS.kind);
   const kind: ExpenseKind = kindRaw === "transfer" ? "transfer" : "expense";
-  const statusRaw = strPropOf(node, KITTY_FIELDS.status);
-  const status: ExpenseStatus = statusRaw === "draft" ? "draft" : "confirmed";
+  const status = expenseStatusOf(node);
 
   const fxSourceRaw = strPropOf(node, KITTY_FIELDS.fxSource);
   const origCur = (strPropOf(node, KITTY_FIELDS.origCurrency) ?? "EUR").toUpperCase();
@@ -271,6 +288,8 @@ export function formatChangeSummary(
   };
 
   return changes
+    .filter((c) => c.field !== "origAmount" || !changes.some((a) =>
+      a.field === "amount" && a.old === c.old && a.new === c.new))
     .map((c) => {
       if (c.field === "voided") return c.new === true ? "Voided" : "Restored";
       if (c.field === "amount") {
@@ -314,8 +333,35 @@ export function formatShareText(args: {
   return `${args.memberName} · ${formattedAmt}`;
 }
 
-function isWeightedSplit(shares: readonly { readonly weight?: number }[]): boolean {
+function isWeightedSplit(shares: readonly { readonly weight?: number | null }[]): boolean {
   return shares.some((s) => (s.weight ?? 1) !== 1);
+}
+
+const shareFields = new Set<string>(["sys.f.type", "sys.f.createdBy", ...LEDGER_FIELDS.share]);
+
+/** Only Kitty's generated label, tag, creation stamp and share values are disposable. */
+export function sharesWithNotes(
+  expense: KittyExpense,
+  rows: ReadonlyMap<NodeId, RawNodeLike>,
+  names: ReadonlyMap<NodeId, string>,
+  currency: string,
+): Set<NodeId> {
+  const notes = new Set<NodeId>();
+  const weighted = isWeightedSplit(expense.shares);
+  for (const share of expense.shares) {
+    const row = rows.get(share.id)!;
+    const label = formatShareText({
+      memberName: names.get(share.memberId) ?? share.memberId,
+      amount: share.amount, weight: share.weight ?? 1, currency, weighted,
+    });
+    if (
+      row.children.length > 0 ||
+      (row.text !== "" && row.text !== label) ||
+      refListOf(row, "sys.f.type").some((tag) => tag !== KITTY_TAGS.share) ||
+      Object.keys(row.props).some((field) => !shareFields.has(field))
+    ) notes.add(row.id);
+  }
+  return notes;
 }
 
 export interface AddExpenseBatchArgs {
@@ -438,22 +484,80 @@ export function buildAddExpenseBatch(args: AddExpenseBatchArgs): {
   return { expenseId, shareIds, itemIds, calls };
 }
 
+const splitFields = ["amount", "origAmount", "payerId", "origCurrency", "fxRate"] as const;
+const editableFields = [...splitFields, "fxDate", "fxSource", "description", "date", "category"] as const;
+
+type ExpensePatch = {
+  [Field in (typeof editableFields)[number] | "voided"]?: KittyExpense[Field];
+} & {
+  shares?: readonly { readonly memberId: NodeId; readonly weight: number; readonly amount?: number }[];
+};
+
+function recalculatesSplit(change: KittyEditChange) {
+  return splitFields.some((field) => field === change.field);
+}
+
+export function isExpenseEdit(record: KittyEditRecord) {
+  // Earlier versions used "revert" for Undo of a void as well.
+  return (record.kind === "edit" || record.kind === "revert") && record.changes.some(
+    ({ field }) => field === "shares" || editableFields.some((key) => key === field),
+  );
+}
+
+function splitDifference(expense: KittyExpense, shares: readonly DraftShareSpec[]) {
+  const current = expense.shares;
+  if (current.length !== shares.length || shares.some((s, i) => {
+    const old = current[i];
+    return old?.expenseId !== expense.id || old.memberId !== s.memberId || (old.weight ?? 1) !== s.weight;
+  })) return "split";
+  return shares.some((s, i) => current[i]?.amount !== s.amount) ? "amounts" : null;
+}
+
+/** The first occurrence fixes the order. Older stores could have several
+ * rows for a member, whose cents belong together in the repaired split. */
+function recordedSplit(rows: readonly KittyShare[]): DraftShareSpec[] {
+  const split = new Map<NodeId, DraftShareSpec>();
+  for (const { memberId, weight, amount } of rows) {
+    const previous = split.get(memberId);
+    split.set(memberId, { memberId, weight: weight ?? 1, amount: (previous?.amount ?? 0) + amount });
+  }
+  return [...split.values()];
+}
+
+/** Replay before-values newest first. The page previews the same result the
+ * action writes in one batch, including when we cross a previous return. */
+export function beforeEdit(expense: KittyExpense, editId: NodeId) {
+  const edits = expense.edits.filter(isExpenseEdit);
+  const patch: ExpensePatch = {};
+  let shares = recordedSplit(expense.shares);
+  for (const [later, target] of edits.entries()) {
+    for (const field of editableFields) {
+      const old = target.changes.find((change) => change.field === field)?.old;
+      if (typeof old === typeof expense[field]) Object.assign(patch, { [field]: old });
+    }
+    const amount = patch.amount ?? expense.amount;
+    const saved = target.changes.find((c) => c.previousShares)?.previousShares;
+    const weights = target.changes.find((c) => c.field === "shares")?.old;
+    if (saved?.length) {
+      shares = recordedSplit(saved);
+    } else if (weights || target.changes.some(recalculatesSplit)) {
+      // Earlier records kept only weights for a split and just the changed
+      // fields for a total or payer. Use the split at this point in history.
+      const rows = weights ? Object.entries(weights).map(([memberId, weight]) => ({ memberId, weight })) : shares;
+      shares = computeWeightedShares(amount, rows, patch.payerId ?? expense.payerId);
+    }
+    if (target.id === editId) {
+      const unchanged = !editableFields.some((key) => patch[key] !== undefined && patch[key] !== expense[key]) &&
+        splitDifference(expense, shares) === null;
+      return { patch: { ...patch, shares }, amount, later, latestEditId: edits[0]!.id, unchanged };
+    }
+  }
+}
+
 export interface EditExpenseBatchArgs {
   readonly expense: KittyExpense;
-  readonly patch: {
-    readonly description?: string;
-    readonly date?: string;
-    readonly amount?: number;
-    readonly origAmount?: number;
-    readonly origCurrency?: string;
-    readonly fxRate?: number;
-    readonly fxDate?: string;
-    readonly fxSource?: FxRateSource;
-    readonly payerId?: NodeId;
-    readonly category?: ExpenseCategory;
-    readonly voided?: boolean;
-    readonly shares?: readonly { readonly memberId: NodeId; readonly weight: number }[];
-  };
+  readonly keepAsNotes: ReadonlySet<NodeId>;
+  readonly patch: Readonly<ExpensePatch>;
   readonly kind: EditKind;
   readonly via: EditVia;
   readonly whoId: NodeId | null;
@@ -537,57 +641,82 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
     setProps.push({ field: F.voided, value: { t: "bool", v: p.voided } });
   }
 
-  // Recompute shares whenever shares, amount, or payer changed (payer gets remainder cents!)
-  const oldWeightsMap = Object.fromEntries(e.shares.map((s) => [s.memberId, s.weight ?? 1]));
-  const desiredWeights =
-    p.shares !== undefined
+  // Old rows can name another expense. Keep the first correctly linked row for each member.
+  const existingByMember = new Map<NodeId, KittyShare>();
+  for (const row of e.shares) {
+    const previous = existingByMember.get(row.memberId);
+    if (!previous || (previous.expenseId !== e.id && row.expenseId === e.id))
+      existingByMember.set(row.memberId, row);
+  }
+  const current = e.shares.filter((row) => existingByMember.get(row.memberId) === row);
+  const financialEdit = changes.findIndex(recalculatesSplit);
+  let nextShares: readonly DraftShareSpec[] | undefined;
+  if (p.shares || financialEdit >= 0) {
+    const weights = p.shares ?? current.map((s) => ({ memberId: s.memberId, weight: s.weight ?? 1 }));
+    nextShares = p.shares?.every((s): s is DraftShareSpec => s.amount !== undefined)
       ? p.shares
-      : e.shares.map((s) => ({ memberId: s.memberId, weight: s.weight ?? 1 }));
-
-  if (p.shares !== undefined) {
-    const newWeightsMap = Object.fromEntries(p.shares.map((s) => [s.memberId, s.weight]));
-    if (JSON.stringify(oldWeightsMap) !== JSON.stringify(newWeightsMap)) {
-      changes.push({ field: "shares", old: oldWeightsMap, new: newWeightsMap });
+      : computeWeightedShares(nextAmount, weights, nextPayerId);
+    // Keep one snapshot on the split change, or on the financial change that
+    // caused the recalculation. The summary then lists only what was edited.
+    const snapshot = { previousShares: e.shares, nextShares };
+    const difference = splitDifference(e, nextShares);
+    if (difference === "split" || (difference === "amounts" && financialEdit < 0)) {
+      changes.push({
+        field: "shares",
+        old: Object.fromEntries(current.map((s) => [s.memberId, s.weight ?? 1])),
+        new: Object.fromEntries(nextShares.map((s) => [s.memberId, s.weight])),
+        ...snapshot,
+      });
+    } else if (financialEdit >= 0) {
+      changes[financialEdit] = { ...changes[financialEdit]!, ...snapshot };
+    } else {
+      nextShares = undefined;
     }
   }
 
   if (changes.length === 0) return null;
 
-  const needShareRewrite =
-    p.shares !== undefined || p.amount !== undefined || p.payerId !== undefined;
-
   const calls: BatchCallItem[] = [];
 
-  if (p.description !== undefined || setProps.length > 0) {
+  const rename = p.description !== undefined && p.description !== e.description;
+  if (rename || setProps.length > 0) {
     calls.push({
       action: "node.update",
       input: {
         id: e.id,
-        ...(p.description !== undefined && p.description !== e.description
-          ? { text: p.description }
-          : {}),
+        ...(rename ? { text: p.description } : {}),
         ...(unsetFields.length > 0 ? { unsetProps: unsetFields.map((field) => ({ field })) } : {}),
         ...(setProps.length > 0 ? { setProps } : {}),
       },
     });
   }
 
-  if (needShareRewrite) {
-    const recomputed = computeWeightedShares(nextAmount, desiredWeights, nextPayerId);
-    const existingByMember = new Map(e.shares.map((s) => [s.memberId, s]));
-    const nextMembers = new Set(recomputed.map((s) => s.memberId));
+  if (nextShares) {
+    const nextMembers = new Set(nextShares.map((s) => s.memberId));
 
-    // Delete removed shares
+    // Dropped and duplicate shares leave the split in the same audited batch.
     for (const oldShare of e.shares) {
-      if (!nextMembers.has(oldShare.memberId)) {
-        calls.push({ action: "node.delete", input: { id: oldShare.id } });
+      if (!nextMembers.has(oldShare.memberId) || existingByMember.get(oldShare.memberId) !== oldShare) {
+        const id = oldShare.id;
+        const keep = args.keepAsNotes.has(id);
+        const unsetProps = [
+          { field: "sys.f.type", value: { t: "ref", v: KITTY_TAGS.share } },
+          ...(keep ? LEDGER_FIELDS.share.map((field) => ({ field })) : []),
+        ];
+        calls.push({ action: "node.update", input: { id, unsetProps } });
+        if (!keep) calls.push({ action: "node.delete", input: { id } });
       }
     }
 
     // Update existing or add new shares
     const memberNameOf = (id: NodeId) => args.members.find((m) => m.id === id)?.name ?? id;
-    const weighted = isWeightedSplit(recomputed);
-    for (const nextShare of recomputed) {
+    const weighted = isWeightedSplit(nextShares);
+    // A position counts every child, including personal notes. Leave the
+    // surviving rows in place and append new ones unless the order changes.
+    const remaining = current.filter((s) => nextMembers.has(s.memberId));
+    const reordered = remaining.some((s, i) => s.memberId !== nextShares[i]?.memberId);
+    for (const [position, nextShare] of nextShares.entries()) {
+      const placement = reordered ? { position } : {};
       const shareText = formatShareText({
         memberName: memberNameOf(nextShare.memberId),
         amount: nextShare.amount,
@@ -601,9 +730,11 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
           action: "node.update",
           input: {
             id: existing.id,
+            ...placement,
             text: shareText,
-            unsetProps: [{ field: F.weight }, { field: F.shareAmount }],
+            unsetProps: [{ field: F.expense }, { field: F.weight }, { field: F.shareAmount }],
             setProps: [
+              { field: F.expense, value: { t: "ref", v: e.id } },
               { field: F.weight, value: { t: "num", v: nextShare.weight } },
               { field: F.shareAmount, value: { t: "num", v: nextShare.amount } },
             ],
@@ -615,6 +746,7 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
           action: "node.add",
           input: {
             id: shareId,
+            ...placement,
             text: shareText,
             parent: e.id,
             tags: [KITTY_TAGS.share],
@@ -734,19 +866,7 @@ export function normalizeEditPatch(args: {
     return { ok: false, error: "fxRate must be a positive number" };
   }
 
-  const patch: {
-    description?: string;
-    date?: string;
-    amount?: number;
-    origAmount?: number;
-    origCurrency?: string;
-    fxRate?: number;
-    fxDate?: string;
-    fxSource?: FxRateSource;
-    payerId?: NodeId;
-    category?: ExpenseCategory;
-    shares?: readonly { readonly memberId: NodeId; readonly weight: number }[];
-  } = {};
+  const patch: ExpensePatch = {};
 
   if (rawPatch.description !== undefined) patch.description = rawPatch.description.trim();
   if (rawPatch.date !== undefined) patch.date = rawPatch.date;

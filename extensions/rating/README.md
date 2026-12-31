@@ -14,16 +14,18 @@ your own and it is drawn the same way.
 - The page half contributes the type's value kind (`provideValueKind`): a
   star as its glyph, five stars as its surface, and how a rating reads as
   text and back.
-- The server half contributes a commit guard: every write to a field of
-  stars must be a whole number from 1 to 5, whichever surface makes it.
-  `kb set <node> rating 9` is refused, as the page would refuse it.
+- The server and CLI check every new value of a stars field. Only whole
+  numbers from 1 to 5 are accepted. An older invalid value can be removed
+  or corrected and does not block edits to the rest of the note.
 
-Switched off, a field of stars draws as a number, and its values stay.
+Update kb first. This version requires a server SDK with `validationChecks`.
+An older kb stops Rating at load time. When Rating is off, a stars field
+displays as a number and its values stay.
 
 **What it reaches.** No network, storage or secrets. It seeds the stars
 type and the `rating` field, and writes nothing on its own: the ratings you
-set are written through kb's own `node.update`, under the same guards as
-any write. Its guard reads each write's fields to find the ratings in it.
+set are written through kb's own `node.update`. The check looks up the type
+of each field in the proposed edit.
 Its page half runs with the page's power, so its manifest declares the
 `full` page tier.
 

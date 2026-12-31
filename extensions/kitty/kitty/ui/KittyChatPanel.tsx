@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { NodeId } from "kb-ext-sdk";
 import { invokeAction } from "kb-ext-sdk/page";
 import { WHO_MESSAGE } from "../identity.ts";
-import { useDropWhenYouChange } from "./hooks.ts";
+import { undoLatest, useDropWhenYouChange } from "./hooks.ts";
 import {
   computeWeightedShares,
   convertMinorUnits,
@@ -376,14 +376,15 @@ export function KittyChatPanel({
     const out = receipt.output as { readonly editId?: string };
     const summary = proposal.summary;
     const expId = proposal.expenseId;
+    const { voided } = proposal.patch;
     setProposal(null);
     pushMsg({ kind: "note", text: `Applied: ${summary}` });
     onMutated();
     if (out.editId) {
       const editId = out.editId;
       onToast?.(`Saved edit: ${summary}`, "Undo", () => {
-        void invokeAction("ext.kitty.revert", { expenseId: expId, editId }).then(() => {
-          pushMsg({ kind: "note", text: `Reverted: ${summary}` });
+        void undoLatest(expId, editId, voided).then((result) => {
+          pushMsg({ kind: "note", text: result.status === "succeeded" ? `Undid: ${summary}` : result.message });
           onMutated();
         });
       });
@@ -983,7 +984,7 @@ export function KittyChatPanel({
                 ))}
             </div>
             <span style={{ fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)" }}>
-              From “{proposal.prompt}”. Applying writes a #kitty-edit you can revert.
+              From “{proposal.prompt}”. You can undo this in Edits.
             </span>
             <div style={{ display: "flex", gap: "8px" }}>
               <button

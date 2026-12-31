@@ -86,6 +86,27 @@ for (const backend of ["jsonl", "sqlite"] as const) for (const trash of [true, f
       expect((await get(id)).props["f.note"]).toEqual([value]);
     });
 
+    test("Undo of a weights-only edit uses the old split calculation", async () => {
+      const { expenseId } = await add(705);
+      const edit = await call("ext.kitty.edit", { expenseId, patch: { shares: [sam] } });
+      const { editId } = edit.output as { editId: string };
+      const history = [{ field: "shares", old: { "m.alex": 1, "m.sam": 1 }, new: { "m.sam": 1 } }];
+      expect((await call("extension.switch", { name: "kitty", on: false })).status).toBe("succeeded");
+      try {
+        expect((await call("node.update", {
+          id: editId, unsetProps: [{ field: F.editChanges }],
+          setProps: [{ field: F.editChanges, value: { t: "str", v: JSON.stringify(history) } }],
+        })).status).toBe("succeeded");
+      } finally {
+        expect((await call("extension.switch", { name: "kitty", on: true })).status).toBe("succeeded");
+      }
+      expect((await call("ext.kitty.revert", { expenseId, editId })).status).toBe("succeeded");
+      const out = (await call("node.get", { id: expenseId, depth: 1 })).output as { node: { children: KbNode[] } };
+      const amounts = out.node.children.filter((row) => row.props[F.member])
+        .map(({ props }) => [props[F.member]?.[0]?.v, props[F.shareAmount]?.[0]?.v]);
+      expect(Object.fromEntries(amounts)).toEqual({ "m.sam": 353, "m.alex": 352 });
+    });
+
     for (const position of ["first", "last", "missing link"]) test(`repair of a share with a bad link (${position})`, async () => {
       const duplicate = position !== "missing link";
       const { expenseId, shareIds } = await add(duplicate ? 2600 : 1);

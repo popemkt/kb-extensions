@@ -4,6 +4,7 @@ import {
   KITTY_FIELDS,
   KITTY_TAGS,
   LEDGER_FIELDS,
+  type DraftShareSpec,
   type EditKind,
   type EditVia,
   type ExpenseCategory,
@@ -480,23 +481,25 @@ export function buildAddExpenseBatch(args: AddExpenseBatchArgs): {
   return { expenseId, shareIds, itemIds, calls };
 }
 
+export interface ExpensePatch {
+  description?: string;
+  date?: string;
+  amount?: number;
+  origAmount?: number;
+  origCurrency?: string;
+  fxRate?: number;
+  fxDate?: string;
+  fxSource?: FxRateSource;
+  payerId?: NodeId;
+  category?: ExpenseCategory;
+  voided?: boolean;
+  shares?: readonly { readonly memberId: NodeId; readonly weight: number; readonly amount?: number }[];
+}
+
 export interface EditExpenseBatchArgs {
   readonly expense: KittyExpense;
   readonly keepAsNotes: ReadonlySet<NodeId>;
-  readonly patch: {
-    readonly description?: string;
-    readonly date?: string;
-    readonly amount?: number;
-    readonly origAmount?: number;
-    readonly origCurrency?: string;
-    readonly fxRate?: number;
-    readonly fxDate?: string;
-    readonly fxSource?: FxRateSource;
-    readonly payerId?: NodeId;
-    readonly category?: ExpenseCategory;
-    readonly voided?: boolean;
-    readonly shares?: readonly { readonly memberId: NodeId; readonly weight: number }[];
-  };
+  readonly patch: Readonly<ExpensePatch>;
   readonly kind: EditKind;
   readonly via: EditVia;
   readonly whoId: NodeId | null;
@@ -588,12 +591,19 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
       existingByMember.set(row.memberId, row);
   }
   const current = [...existingByMember.values()];
-  const desiredWeights = p.shares ?? current.map((s) => ({ memberId: s.memberId, weight: s.weight ?? 1 }));
   const needShareRewrite = p.shares !== undefined || p.amount !== undefined || p.payerId !== undefined;
+  let nextShares: readonly DraftShareSpec[] | undefined;
   if (needShareRewrite) {
+    // Undo already knows who got each remainder cent. Only new splits and
+    // older history without amounts depend on the participants' order.
+    const weights = p.shares ?? current.map((s) => ({ memberId: s.memberId, weight: s.weight ?? 1 }));
+    nextShares = p.shares?.every((s): s is DraftShareSpec => s.amount !== undefined)
+      ? p.shares
+      : computeWeightedShares(nextAmount, weights, nextPayerId);
     const oldWeightsMap = Object.fromEntries(current.map((s) => [s.memberId, s.weight ?? 1]));
-    const newWeightsMap = Object.fromEntries(desiredWeights.map((s) => [s.memberId, s.weight]));
+    const newWeightsMap = Object.fromEntries(nextShares.map((s) => [s.memberId, s.weight]));
     if (JSON.stringify(oldWeightsMap) !== JSON.stringify(newWeightsMap) ||
+        p.shares?.some((s) => s.amount !== undefined && existingByMember.get(s.memberId)?.amount !== s.amount) ||
         current.length !== e.shares.length || current.some((s) => s.expenseId !== e.id)) {
       changes.push({ field: "shares", old: oldWeightsMap, new: newWeightsMap, previousShares: e.shares });
     }
@@ -617,9 +627,8 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
     });
   }
 
-  if (needShareRewrite) {
-    const recomputed = computeWeightedShares(nextAmount, desiredWeights, nextPayerId);
-    const nextMembers = new Set(recomputed.map((s) => s.memberId));
+  if (nextShares) {
+    const nextMembers = new Set(nextShares.map((s) => s.memberId));
 
     // Dropped and duplicate shares leave the split in the same audited batch.
     for (const oldShare of e.shares) {
@@ -637,8 +646,8 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
 
     // Update existing or add new shares
     const memberNameOf = (id: NodeId) => args.members.find((m) => m.id === id)?.name ?? id;
-    const weighted = isWeightedSplit(recomputed);
-    for (const nextShare of recomputed) {
+    const weighted = isWeightedSplit(nextShares);
+    for (const nextShare of nextShares) {
       const shareText = formatShareText({
         memberName: memberNameOf(nextShare.memberId),
         amount: nextShare.amount,
@@ -786,19 +795,7 @@ export function normalizeEditPatch(args: {
     return { ok: false, error: "fxRate must be a positive number" };
   }
 
-  const patch: {
-    description?: string;
-    date?: string;
-    amount?: number;
-    origAmount?: number;
-    origCurrency?: string;
-    fxRate?: number;
-    fxDate?: string;
-    fxSource?: FxRateSource;
-    payerId?: NodeId;
-    category?: ExpenseCategory;
-    shares?: readonly { readonly memberId: NodeId; readonly weight: number }[];
-  } = {};
+  const patch: ExpensePatch = {};
 
   if (rawPatch.description !== undefined) patch.description = rawPatch.description.trim();
   if (rawPatch.date !== undefined) patch.date = rawPatch.date;

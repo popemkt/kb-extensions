@@ -52,6 +52,7 @@ import {
   rememberedFxRates,
   sharesWithNotes,
   strPropOf,
+  type ExpensePatch,
   type RawNodeLike,
 } from "./kitty/ledger.ts";
 import {
@@ -940,20 +941,7 @@ const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
     return yield* Effect.fail(coded("not_found", `Edit record ${input.editId} not found on expense ${expense.id}`));
   }
 
-  const patch: {
-    description?: string;
-    date?: string;
-    amount?: number;
-    origAmount?: number;
-    origCurrency?: string;
-    fxRate?: number;
-    fxDate?: string;
-    fxSource?: FxRateSource;
-    payerId?: NodeId;
-    category?: ExpenseCategory;
-    voided?: boolean;
-    shares?: readonly { readonly memberId: NodeId; readonly weight: number }[];
-  } = {};
+  const patch: ExpensePatch = {};
 
   for (const ch of target.changes) {
     if (ch.field === "description" && typeof ch.old === "string") patch.description = ch.old;
@@ -977,10 +965,22 @@ const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
       patch.category = ch.old as ExpenseCategory;
     } else if (ch.field === "voided" && typeof ch.old === "boolean") patch.voided = ch.old;
     else if (ch.field === "shares" && typeof ch.old === "object" && ch.old !== null) {
-      patch.shares = Object.entries(ch.old as Record<string, number>).map(([memberId, weight]) => ({
-        memberId,
-        weight: Number(weight) > 0 ? Number(weight) : 1,
-      }));
+      // A repaired split may have recorded more than one row for a member.
+      const amounts = new Map<NodeId, number>();
+      const saved = ch.previousShares;
+      if (Array.isArray(saved) && saved.every((row) => Number.isInteger(row?.amount))) {
+        for (const { memberId, amount } of saved) {
+          amounts.set(memberId, (amounts.get(memberId) ?? 0) + amount);
+        }
+      }
+      patch.shares = Object.entries(ch.old).map(([memberId, weight]) => {
+        const amount = amounts.get(memberId);
+        return {
+          memberId,
+          weight: Number(weight) > 0 ? Number(weight) : 1,
+          ...(amount === undefined ? {} : { amount }),
+        };
+      });
     }
   }
 

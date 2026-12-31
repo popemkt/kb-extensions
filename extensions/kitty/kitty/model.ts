@@ -103,6 +103,7 @@ export interface KittyMember {
 }
 
 export interface KittyShare {
+  readonly expenseId: NodeId | null;
   readonly id: NodeId;
   readonly memberId: NodeId;
   readonly weight: number | null;
@@ -118,6 +119,7 @@ export interface KittyReceiptItem {
 }
 
 export interface KittyEditChange {
+  readonly previousShares?: readonly KittyShare[];
   readonly field: string;
   readonly old: unknown;
   readonly new: unknown;

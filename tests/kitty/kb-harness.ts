@@ -88,6 +88,14 @@ export interface KittyTestStore {
   stop(): Promise<void>;
 }
 
+export async function cli(store: KittyTestStore, ...args: string[]): Promise<ActionReceiptJson> {
+  const run = Bun.spawn([join(resolveKbSrc(), "bin/kb"), "--root", store.root, "--json", ...args], {
+    env: { ...process.env }, stderr: "pipe",
+  });
+  const [out, error] = await Promise.all([run.stdout.text(), run.stderr.text(), run.exited]);
+  return JSON.parse(out || error);
+}
+
 export const ANA_LOGIN = "ana@github";
 export const BO_LOGIN = "bo@github";
 export const ANA_ID = `tailscale:${ANA_LOGIN}`;

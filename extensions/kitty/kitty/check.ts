@@ -130,12 +130,18 @@ export function kittyRefusal({ before: { get }, after: afterOf, writes }: Valida
       }
       if (parentId) expenses.add(parentId);
     }
-    if (wasShare && before) {
-      const old = refProp(before, F.expense);
-      if (old) {
-        expenses.add(old);
-        if (!after || !isShare || edited(before, after, LEDGER_FIELDS.share)) needsAudit.add(old);
-      }
+    if (before && wasShare && (!after || !isShare || edited(before, after, LEDGER_FIELDS.share))) {
+      // Older shares can name a different expense. Only the containing
+      // expense can gain the edit record that accounts for this change.
+      const id = refProp(before, F.expense);
+      const named = id ? get(id) : undefined;
+      if (id) expenses.add(id);
+      const contains = (row: KbNode | undefined) =>
+        row && hasTag(row, T.expense) && row.children.includes(before.id);
+      const owner = contains(named) ? named : writes.find((row) => contains(row.before))?.before;
+      if (!owner) return refuse(`Share ${before.id} has a broken expense link. Edit the split in Kitty to repair it.`);
+      expenses.add(owner.id);
+      needsAudit.add(owner.id);
     }
   }
 

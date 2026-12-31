@@ -8,7 +8,7 @@
     "fields": { "kitty.f.personId": { "edit": "unclaim" } },
     "tags": {
       "kitty.tag.expense": {
-        "parts": ["values"],
+        "parts": ["node", "values"],
         "fields": [
           "kitty.f.date", "kitty.f.amount", "kitty.f.origAmount", "kitty.f.origCurrency",
           "kitty.f.fxRate", "kitty.f.fxDate", "kitty.f.fxSource", "kitty.f.payer",
@@ -16,7 +16,7 @@
         ]
       },
       "kitty.tag.share": {
-        "parts": ["values"],
+        "parts": ["node", "values"],
         "fields": [
           "kitty.f.expense", "kitty.f.member", "kitty.f.weight", "kitty.f.exactAmount", "kitty.f.shareAmount"
         ]

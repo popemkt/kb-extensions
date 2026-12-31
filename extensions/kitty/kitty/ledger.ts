@@ -89,6 +89,7 @@ export function decodeShare(node: RawNodeLike): KittyShare | null {
   if (memberId === undefined || amount === undefined) return null;
   return {
     id: node.id,
+    expenseId: refPropOf(node, KITTY_FIELDS.expense) ?? null,
     memberId,
     weight: numPropOf(node, KITTY_FIELDS.weight) ?? null,
     exactAmount: numPropOf(node, KITTY_FIELDS.exactAmount) ?? null,
@@ -559,8 +560,8 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
 
   if (p.shares !== undefined) {
     const newWeightsMap = Object.fromEntries(p.shares.map((s) => [s.memberId, s.weight]));
-    if (JSON.stringify(oldWeightsMap) !== JSON.stringify(newWeightsMap)) {
-      changes.push({ field: "shares", old: oldWeightsMap, new: newWeightsMap });
+    if (JSON.stringify(oldWeightsMap) !== JSON.stringify(newWeightsMap) || e.shares.some((s) => s.expenseId !== e.id)) {
+      changes.push({ field: "shares", old: oldWeightsMap, new: newWeightsMap, previousShares: e.shares });
     }
   }
 
@@ -590,9 +591,13 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
     const existingByMember = new Map(e.shares.map((s) => [s.memberId, s]));
     const nextMembers = new Set(recomputed.map((s) => s.memberId));
 
-    // Delete removed shares
+    // A dropped share may come back from Trash as a note, never as a split.
     for (const oldShare of e.shares) {
-      if (!nextMembers.has(oldShare.memberId)) {
+      if (!nextMembers.has(oldShare.memberId) || existingByMember.get(oldShare.memberId) !== oldShare) {
+        calls.push({
+          action: "node.update",
+          input: { id: oldShare.id, unsetProps: [{ field: "sys.f.type", value: { t: "ref", v: KITTY_TAGS.share } }] },
+        });
         calls.push({ action: "node.delete", input: { id: oldShare.id } });
       }
     }
@@ -615,8 +620,9 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
           input: {
             id: existing.id,
             text: shareText,
-            unsetProps: [{ field: F.weight }, { field: F.shareAmount }],
+            unsetProps: [{ field: F.expense }, { field: F.weight }, { field: F.shareAmount }],
             setProps: [
+              { field: F.expense, value: { t: "ref", v: e.id } },
               { field: F.weight, value: { t: "num", v: nextShare.weight } },
               { field: F.shareAmount, value: { t: "num", v: nextShare.amount } },
             ],

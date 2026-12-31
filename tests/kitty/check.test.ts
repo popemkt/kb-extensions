@@ -245,6 +245,19 @@ describe("Kitty ledger check", () => {
     expect(msg).toContain("without a #kitty-edit record");
   });
 
+  test("a dangling share link cannot hide an edit, a deletion or a purge", () => {
+    const share = shareNode("old", "gone", "member", 0);
+    const parent = confirmedExpense("real", 100, [share.id]);
+    const other = confirmedExpense("other", 100, []);
+    for (const after of [undefined, { ...share, text: "New name" }]) {
+      const write = { before: share, after };
+      expect(kittyRefusal(makeCall([share, parent, other], [write, { before: other, after: other }])))
+        .toContain("Edit the split in Kitty");
+      expect(kittyRefusal(makeCall([share, parent], [write, { before: parent, after: parent }])))
+        .toContain("without a #kitty-edit");
+    }
+  });
+
   test("refuses a raw kb set on a #kitty-share of a confirmed expense without a #kitty-edit", () => {
     const s1 = shareNode("s.1", "e.1", "m.ana", 1500);
     const s2 = shareNode("s.2", "e.1", "m.bo", 1500);

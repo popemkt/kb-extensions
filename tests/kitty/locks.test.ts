@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { ANA_LOGIN, openKittyStore } from "./kb-harness.ts";
+import type { KbNode } from "kb-ext-sdk";
+import { ANA_LOGIN, cli, openKittyStore, type CallOptions } from "./kb-harness.ts";
 import { KITTY_FIELDS as F, KITTY_TAGS as T, LEDGER_FIELDS } from "../../extensions/kitty/kitty/model.ts";
 import { locks } from "../../extensions/kitty/kitty.manifest.json";
 
@@ -27,9 +28,76 @@ for (const backend of ["jsonl", "sqlite"] as const) {
         const { expenseId, shareIds: [id] } = added.output as { expenseId: string; shareIds: [string] };
         expect((await call("node.delete", { id })).message).toContain("locked by kitty");
         expect((await call("ext.kitty.edit", { expenseId, patch: { shares: [sam] } })).status).toBe("succeeded");
-        if (trash) expect((await call("node.restore", { id })).message).toContain("#kitty-edit");
+        if (trash) expect((await call("node.restore", { id })).status).toBe("succeeded");
         expect((await call("ext.kitty.edit", { expenseId, patch: { origAmount: 2400 } })).status).toBe("succeeded");
       }
+    } finally {
+      await store.stop();
+    }
+  }, 30000);
+
+  for (const trash of [true, false]) test(`${backend}, Trash ${trash}: dropping a share keeps its history and undo`, async () => {
+    const store = await openKittyStore({ backend });
+    const call = (action: string, input: Record<string, unknown>, opts?: CallOptions) =>
+      store.call(ANA_LOGIN, action, input, opts);
+    const ok = async (action: string, input: Record<string, unknown>, opts?: CallOptions) => {
+      const result = await call(action, input, opts);
+      expect(result.status, result.message).toBe("succeeded");
+      return result.output;
+    };
+    const get = async (id: string) => ((await ok("node.get", { id, depth: 0 })) as { node: KbNode }).node;
+    const balances = () => ok("ext.kitty.ask", { groupId: "g.stuff", question: "Balances" });
+    const sam = { memberId: "m.sam", weight: 1 };
+    try {
+      const field = "sys.f.trash.enabled";
+      await ok("node.update", {
+        id: "sys.extension.core", unsetProps: [{ field }], setProps: [{ field, value: { t: "bool", v: trash } }],
+      });
+      const { expenseId, shareIds: [id] } = await ok("ext.kitty.add", {
+        groupId: "g.stuff", description: "Dinner", origAmount: 2400, payerId: sam.memberId,
+        shares: [{ memberId: "m.alex", weight: 1 }, sam],
+      }) as { expenseId: string; shareIds: [string] };
+      const input = { id, unsetProps: [{ field: "sys.f.type", value: { t: "ref", v: T.share } }] };
+      const script = { subject: id, grant: { reads: "subject", actions: ["node.update"] } };
+      for (const attempt of [
+        await call("node.update", input),
+        await call("node.update", input, { script, approved: true }),
+        await call("node.batch", { calls: [{ action: "node.update", input }] }),
+        await cli(store, "action-invoke", JSON.stringify({ id: "node.update", input })),
+      ]) expect(attempt.message).toContain("locked by kitty");
+
+      if (trash) {
+        await ok("field.define", { id: "f.note", name: "Note" });
+        await ok("node.update", { id, setProps: [{ field: "f.note", value: { t: "str", v: "Mine" } }] });
+        await ok("node.add", { id: "child", parent: id, text: "Also mine" });
+      }
+      const before = await balances();
+      const { editId } = await ok("ext.kitty.edit", { expenseId, patch: { shares: [sam] } }) as { editId: string };
+      const changes = (await get(editId)).props[F.editChanges]?.[0]?.v;
+      if (trash) {
+        const dropped = await balances();
+        await ok("node.restore", { id });
+        const restored = await get(id);
+        expect(restored.props["sys.f.type"] ?? []).not.toContainEqual({ t: "ref", v: T.share });
+        expect(restored.props["f.note"]).toEqual([{ t: "str", v: "Mine" }]);
+        expect((await get("child")).text).toBe("Also mine");
+        expect(await balances()).toEqual(dropped);
+        await ok("node.delete", { id });
+        await ok("node.add", { id: "other", parent: null, text: "Also in Trash" });
+        await ok("node.delete", { id: "other" });
+        const ids = [id, "other"];
+        const { seen, items } = await ok("trash.list", { ids }) as { seen: unknown; items: { refused: string | null }[] };
+        expect(items.map((row) => row.refused)).toEqual([null, null]);
+        await ok("node.purge", { ids }, { seen, approved: true });
+        expect(await ok("trash.list", {})).toMatchObject({ items: [] });
+        expect(await balances()).toEqual(dropped);
+      }
+      expect((await get(editId)).props[F.editChanges]?.[0]?.v).toBe(changes);
+      expect(JSON.parse(String(changes))).toMatchObject([
+        { field: "shares", previousShares: expect.arrayContaining([expect.objectContaining({ memberId: "m.alex", amount: 1200 })]) },
+      ]);
+      await ok("ext.kitty.revert", { expenseId, editId });
+      expect(await balances()).toEqual(before);
     } finally {
       await store.stop();
     }
@@ -69,6 +137,7 @@ for (const backend of ["jsonl", "sqlite"] as const) {
       expect((await call("ext.kitty.whoami", { groupId: "g.stuff" })).status).toBe("failed");
       for (const input of [
         set(expenseId, F.amount, 5555), { id: editId, text: "Rewritten" }, set(shareIds[0], F.shareAmount, -1),
+        { id: expenseId, parent: null }, { id: shareIds[0], parent: null },
       ]) {
         const get = () => call("node.get", { id: input.id, depth: 0 });
         const before = await get();

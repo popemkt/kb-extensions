@@ -120,6 +120,7 @@ export interface KittyReceiptItem {
 
 export interface KittyEditChange {
   readonly previousShares?: readonly KittyShare[];
+  readonly nextShares?: readonly DraftShareSpec[];
   readonly field: string;
   readonly old: unknown;
   readonly new: unknown;

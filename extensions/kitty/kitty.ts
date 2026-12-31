@@ -50,9 +50,9 @@ import {
   nodeHasTag,
   normalizeEditPatch,
   rememberedFxRates,
+  revertPatch,
   sharesWithNotes,
   strPropOf,
-  type ExpensePatch,
   type RawNodeLike,
 } from "./kitty/ledger.ts";
 import {
@@ -290,7 +290,7 @@ const loadExpenseWithParentGroup = Effect.fn("kitty.loadExpense")(function* (exp
     const firstId = rows?.[0]?.[0];
     if (typeof firstId === "string") {
       groupId = firstId;
-      const gCtx = yield* loadGroupContext(firstId);
+      const gCtx = yield* loadGroupMembers(firstId, 0);
       members = gCtx.members;
       baseCurrency = gCtx.group.currency;
     }
@@ -941,56 +941,13 @@ const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
     return yield* Effect.fail(coded("not_found", `Edit record ${input.editId} not found on expense ${expense.id}`));
   }
 
-  const patch: ExpensePatch = {};
-
-  for (const ch of target.changes) {
-    if (ch.field === "description" && typeof ch.old === "string") patch.description = ch.old;
-    else if (ch.field === "date" && typeof ch.old === "string") patch.date = ch.old;
-    else if (ch.field === "amount" && typeof ch.old === "number") patch.amount = ch.old;
-    else if (ch.field === "origAmount" && typeof ch.old === "number") patch.origAmount = ch.old;
-    else if (ch.field === "origCurrency" && typeof ch.old === "string") patch.origCurrency = ch.old;
-    else if (ch.field === "fxRate" && typeof ch.old === "number") patch.fxRate = ch.old;
-    else if (ch.field === "fxDate" && typeof ch.old === "string") patch.fxDate = ch.old;
-    else if (
-      ch.field === "fxSource" &&
-      (ch.old === "frankfurter" ||
-        ch.old === "group-last" ||
-        ch.old === "manual" ||
-        ch.old === "same-currency")
-    ) {
-      patch.fxSource = ch.old;
-    }
-    else if (ch.field === "payerId" && typeof ch.old === "string") patch.payerId = ch.old;
-    else if (ch.field === "category" && typeof ch.old === "string") {
-      patch.category = ch.old as ExpenseCategory;
-    } else if (ch.field === "voided" && typeof ch.old === "boolean") patch.voided = ch.old;
-    else if (ch.field === "shares" && typeof ch.old === "object" && ch.old !== null) {
-      // A repaired split may have recorded more than one row for a member.
-      const amounts = new Map<NodeId, number>();
-      const saved = ch.previousShares;
-      if (Array.isArray(saved) && saved.every((row) => Number.isInteger(row?.amount))) {
-        for (const { memberId, amount } of saved) {
-          amounts.set(memberId, (amounts.get(memberId) ?? 0) + amount);
-        }
-      }
-      patch.shares = Object.entries(ch.old).map(([memberId, weight]) => {
-        const amount = amounts.get(memberId);
-        return {
-          memberId,
-          weight: Number(weight) > 0 ? Number(weight) : 1,
-          ...(amount === undefined ? {} : { amount }),
-        };
-      });
-    }
-  }
-
   const person = yield* currentPerson();
   const callerMember = matchMemberForPerson(person, members);
   const whoName = callerMember?.name ?? person?.name ?? "Person";
 
   const batch = buildEditExpenseBatch({
     ...context,
-    patch,
+    patch: revertPatch(expense, target),
     kind: "revert",
     via: "person",
     whoId: callerMember?.id ?? null,

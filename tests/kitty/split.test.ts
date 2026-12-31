@@ -2,6 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { KbNode } from "kb-ext-sdk";
 import { ANA_LOGIN, openKittyStore, type CallOptions, type KittyTestStore } from "./kb-harness.ts";
 import { KITTY_FIELDS as F, KITTY_TAGS as T } from "../../extensions/kitty/kitty/model.ts";
+import manifest from "../../extensions/kitty/kitty.manifest.json";
+
+// Exercise the ledger check itself through every write path. With the full
+// manifest, permission stops most of these first (covered in locks.test.ts).
+const checking = { ...manifest, locks: { fields: manifest.locks.fields } };
 
 const ref = (v: string) => ({ t: "ref", v });
 const sam = { memberId: "m.sam", weight: 1 };
@@ -23,7 +28,7 @@ for (const backend of ["jsonl", "sqlite"] as const) for (const trash of [true, f
     };
 
     beforeAll(async () => {
-      store = await openKittyStore({ backend });
+      store = await openKittyStore({ backend, manifest: checking });
       const field = "sys.f.trash.enabled";
       expect((await call("node.update", {
         id: "sys.extension.core", unsetProps: [{ field }], setProps: [{ field, value: { t: "bool", v: trash } }],

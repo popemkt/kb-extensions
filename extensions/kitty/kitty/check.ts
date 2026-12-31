@@ -9,6 +9,7 @@ import {
 } from "./ledger.ts";
 import { KITTY_FIELDS as F, KITTY_TAGS as T, LEDGER_FIELDS } from "./model.ts";
 
+const auditedExpenseFields = LEDGER_FIELDS.expense.filter((field) => field !== F.via && field !== F.receipt);
 const VALID_EDIT_KINDS = new Set(["edit", "revert", "void", "restore"]);
 const VALID_EDIT_VIAS = new Set(["agent", "person", "settle-up"]);
 
@@ -84,7 +85,7 @@ export function kittyRefusal({ before: { get }, after: afterOf, writes }: Valida
       if (wasConfirmed && !after) return refuse(`Confirmed expense ${before.id} cannot be deleted; void it instead.`);
       if (wasConfirmed && !hasTag(after, T.expense))
         return refuse(`Confirmed expense ${before.id} cannot have its #kitty-expense tag removed.`);
-      if (wasConfirmed && after && edited(before, after, LEDGER_FIELDS.expense)) needsAudit.add(before.id);
+      if (wasConfirmed && after && edited(before, after, auditedExpenseFields)) needsAudit.add(before.id);
     }
 
     if (after && hasTag(after, T.item) && (!hasTag(before, T.item) || changed(before, after, F.itemAmount))) {

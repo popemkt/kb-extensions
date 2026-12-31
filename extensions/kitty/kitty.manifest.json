@@ -4,7 +4,32 @@
   "homepage": "https://github.com/popemkt/kb-extensions/tree/main/extensions/kitty",
   "repository": "https://github.com/popemkt/kb-extensions",
   "license": "MIT",
-  "locks": { "fields": { "kitty.f.personId": { "edit": "unclaim" } } },
+  "locks": {
+    "fields": { "kitty.f.personId": { "edit": "unclaim" } },
+    "tags": {
+      "kitty.tag.expense": {
+        "parts": ["values"],
+        "fields": [
+          "kitty.f.date", "kitty.f.amount", "kitty.f.origAmount", "kitty.f.origCurrency",
+          "kitty.f.fxRate", "kitty.f.fxDate", "kitty.f.fxSource", "kitty.f.payer",
+          "kitty.f.category", "kitty.f.kind", "kitty.f.status", "kitty.f.voided", "kitty.f.createdBy"
+        ]
+      },
+      "kitty.tag.share": {
+        "parts": ["values"],
+        "fields": [
+          "kitty.f.expense", "kitty.f.member", "kitty.f.weight", "kitty.f.exactAmount", "kitty.f.shareAmount"
+        ]
+      },
+      "kitty.tag.edit": {
+        "parts": ["node", "values"],
+        "fields": [
+          "kitty.f.expense", "kitty.f.editWho", "kitty.f.editWhoName", "kitty.f.editWhen",
+          "kitty.f.editVia", "kitty.f.editChanges", "kitty.f.editPrompt", "kitty.f.editKind", "kitty.f.revertsEdit"
+        ]
+      }
+    }
+  },
   "capabilities": {
     "network": { "hosts": ["api.frankfurter.dev"] },
     "storage": [],

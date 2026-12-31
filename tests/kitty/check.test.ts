@@ -105,7 +105,7 @@ describe("Kitty ledger check", () => {
         approved: true, script: { subject, grant: { reads: "subject", actions: ["node.update"] } },
       });
       expect((await update(id)).status).toBe("succeeded");
-      expect((await update(editId)).message).toContain("immutable");
+      expect((await update(editId)).message).toContain("locked by kitty");
       expect((await call("node.delete", { id })).status).toBe("succeeded");
       expect(await call("node.addTree", { parent: null, outline: "- Food #kitty-item\n  - Item amount:: -1" }))
         .toMatchObject({ status: "failed", details: { decidedBy: { plugin: "kitty" } } });

@@ -58,7 +58,7 @@ export const KITTY_FIELDS = {
   revertsEdit: "kitty.f.revertsEdit",
 } as const;
 
-/** The fields Kitty seeds and protects on each ledger row. */
+/** The fields Kitty seeds on each ledger row. */
 const F = KITTY_FIELDS;
 export const LEDGER_FIELDS = {
   expense: [

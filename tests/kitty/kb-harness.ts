@@ -124,6 +124,7 @@ async function makeCannedAgentEntry(kbSrc: string, cannedAi: (input: unknown) =>
 
 export async function openKittyStore(opts: {
   readonly backend?: "jsonl" | "sqlite";
+  readonly manifest?: object;
   readonly people?: readonly string[];
   readonly local?: boolean;
   readonly seedGroup?: boolean;
@@ -162,7 +163,9 @@ export async function openKittyStore(opts: {
     const extDir = join(root, ".kb", "extensions");
     await mkdir(extDir, { recursive: true });
     await cp(join(KITTY_DIR, "kitty.ts"), join(extDir, "kitty.ts"));
-    await cp(join(KITTY_DIR, "kitty.manifest.json"), join(extDir, "kitty.manifest.json"));
+    const manifest = join(extDir, "kitty.manifest.json");
+    if (opts.manifest) await Bun.write(manifest, JSON.stringify(opts.manifest));
+    else await cp(join(KITTY_DIR, "kitty.manifest.json"), manifest);
     await cp(join(KITTY_DIR, "kitty.page.tsx"), join(extDir, "kitty.page.tsx"));
     await cp(join(KITTY_DIR, "kitty"), join(extDir, "kitty"), { recursive: true });
 

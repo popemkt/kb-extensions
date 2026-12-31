@@ -40,6 +40,7 @@ import {
   matchMemberForPerson,
 } from "./kitty/identity.ts";
 import {
+  beforeEdit,
   boolPropOf,
   buildAddExpenseBatch,
   buildEditExpenseBatch,
@@ -50,7 +51,6 @@ import {
   nodeHasTag,
   normalizeEditPatch,
   rememberedFxRates,
-  revertPatch,
   sharesWithNotes,
   strPropOf,
   type RawNodeLike,
@@ -405,6 +405,7 @@ const RevertInputSchema = makeActionSchema(
   Schema.Struct({
     expenseId: Schema.String,
     editId: Schema.String,
+    latestEditId: Schema.optional(Schema.String),
   }),
 );
 
@@ -928,6 +929,7 @@ const editEffect = Effect.fn("ext.kitty.edit")(function* (input: EditInput) {
 const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
   readonly expenseId: string;
   readonly editId: string;
+  readonly latestEditId?: string;
 }) {
   const context = yield* loadExpenseWithParentGroup(input.expenseId);
   const { expense, groupId, members } = context;
@@ -936,9 +938,12 @@ const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
       coded("invalid_input", `Expense ${expense.id} is not attached to a #kitty-group`),
     );
   }
-  const target = expense.edits.find((ed) => ed.id === input.editId);
-  if (target === undefined) {
-    return yield* Effect.fail(coded("not_found", `Edit record ${input.editId} not found on expense ${expense.id}`));
+  const back = beforeEdit(expense, input.editId);
+  if (!back) {
+    return yield* Effect.fail(coded("not_found", `Expense edit ${input.editId} not found on ${expense.id}`));
+  }
+  if (input.latestEditId !== undefined && input.latestEditId !== back.latestEditId) {
+    return yield* Effect.fail(coded("conflict", "The expense changed. Check Edits again before going back."));
   }
 
   const person = yield* currentPerson();
@@ -947,14 +952,14 @@ const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
 
   const batch = buildEditExpenseBatch({
     ...context,
-    patch: revertPatch(expense, target),
+    patch: back.patch,
     kind: "revert",
     via: "person",
     whoId: callerMember?.id ?? null,
     whoName,
     when: nowIso(),
-    prompt: `Reverted: ${target.summary}`,
-    revertsEditId: target.id,
+    prompt: back.later ? `Went back ${back.later + 1} edits` : "Undid the last edit",
+    revertsEditId: input.editId,
   });
 
   if (batch === null) {
@@ -969,7 +974,7 @@ const revertEffect = Effect.fn("ext.kitty.revert")(function* (input: {
   return {
     expenseId: expense.id,
     editId: batch.editId,
-    revertedEditId: target.id,
+    revertedEditId: input.editId,
     changes: batch.changes,
     summary: batch.summary,
   };
@@ -1408,9 +1413,9 @@ export default definePlugin({
           ActionPoint,
           provideAction({
             id: "revert",
-            title: "Revert a Kitty edit record",
+            title: "Go back to before a Kitty edit",
             description:
-              "Undo a previous #kitty-edit by applying its inverse changes and recording a new revert #kitty-edit in the same transaction. Requires a person's approval.",
+              "Take back this expense edit and all later edits as one new #kitty-edit. Void, restore and member links stay as they are. Pass latestEditId to guard against unseen edits. Requires a person's approval.",
             mode: { kind: "write", approval: "required" },
             inputSchema: RevertInputSchema,
             outputSchema: AnyOutputSchema,

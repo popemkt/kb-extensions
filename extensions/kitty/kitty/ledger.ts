@@ -193,7 +193,8 @@ export function decodeExpense(
   if (amount === undefined || payerId === undefined) return null;
 
   const { shares, items, edits } = expenseRows(node, childLookup, memberLookup);
-  edits.sort((a, b) => b.when.localeCompare(a.when) || b.id.localeCompare(a.id));
+  // Edit children are appended. For edits in the same millisecond, the last child wins.
+  edits.reverse().sort((a, b) => b.when.localeCompare(a.when));
 
   const catRaw = strPropOf(node, KITTY_FIELDS.category) ?? "Other";
   const category = (
@@ -287,6 +288,8 @@ export function formatChangeSummary(
   };
 
   return changes
+    .filter((c) => c.field !== "origAmount" || !changes.some((a) =>
+      a.field === "amount" && a.old === c.old && a.new === c.new))
     .map((c) => {
       if (c.field === "voided") return c.new === true ? "Voided" : "Restored";
       if (c.field === "amount") {
@@ -481,83 +484,60 @@ export function buildAddExpenseBatch(args: AddExpenseBatchArgs): {
   return { expenseId, shareIds, itemIds, calls };
 }
 
-interface ExpensePatch {
-  description?: string;
-  date?: string;
-  amount?: number;
-  origAmount?: number;
-  origCurrency?: string;
-  fxRate?: number;
-  fxDate?: string;
-  fxSource?: FxRateSource;
-  payerId?: NodeId;
-  category?: ExpenseCategory;
-  voided?: boolean;
+const splitFields = ["amount", "origAmount", "payerId", "origCurrency", "fxRate"] as const;
+const editableFields = [...splitFields, "fxDate", "fxSource", "description", "date", "category"] as const;
+
+type ExpensePatch = {
+  [Field in (typeof editableFields)[number] | "voided"]?: KittyExpense[Field];
+} & {
   shares?: readonly { readonly memberId: NodeId; readonly weight: number; readonly amount?: number }[];
+};
+
+function recalculatesSplit(change: KittyEditChange) {
+  return splitFields.some((field) => field === change.field);
 }
 
-/** When the payer is outside the split, the first member gets the remainder. */
-function sameSplit(a: readonly KittyShare[], b: readonly { memberId: NodeId; weight: number }[]) {
-  return a.length === b.length && a.every((row, i) =>
-    row.memberId === b[i]?.memberId && (row.weight ?? 1) === b[i]?.weight);
+export function isExpenseEdit(record: KittyEditRecord) {
+  return record.kind === "edit" || record.kind === "revert";
 }
 
-/** Keep a newer split. Otherwise recover the original order and each member's
- * total (an old duplicate could contribute several rows). Before snapshots,
- * the only record was an ordered map of weights. */
-function priorSplit(expense: KittyExpense, change: KittyEditChange) {
-  if (change.nextShares && !sameSplit(expense.shares, change.nextShares)) return;
-  const saved = Array.isArray(change.previousShares) ? change.previousShares : [];
-  const weights = change.field === "shares" && change.old && typeof change.old === "object"
-    ? change.old as Record<string, number>
-    : Object.fromEntries(saved.map((s) => [s.memberId, s.weight ?? 1]));
-  const amounts = new Map<NodeId, number>();
-  if (saved.every((row) => Number.isInteger(row.amount))) {
-    for (const { memberId, amount } of saved) {
-      amounts.set(memberId, (amounts.get(memberId) ?? 0) + amount);
-    }
+/** The first occurrence fixes the order. Older stores could have several
+ * rows for a member, whose cents belong together in the repaired split. */
+function recordedSplit(rows: readonly KittyShare[]): DraftShareSpec[] {
+  const split = new Map<NodeId, DraftShareSpec>();
+  for (const { memberId, weight, amount } of rows) {
+    const previous = split.get(memberId);
+    split.set(memberId, { memberId, weight: weight ?? 1, amount: (previous?.amount ?? 0) + amount });
   }
-  const members = new Set([...amounts.keys(), ...Object.keys(weights)]);
-  return [...members].map((memberId) => {
-    const weight = Number(weights[memberId]);
-    const amount = amounts.get(memberId);
-    return { memberId, weight: weight > 0 ? weight : 1, ...(amount === undefined ? {} : { amount }) };
-  });
+  return [...split.values()];
 }
 
-/** Invert only changes that still stand. A subsequent edit to another
- * field is independent, and a replacement of this value wins. */
-export function revertPatch(expense: KittyExpense, target: KittyEditRecord): ExpensePatch {
+/** Replay before-values newest first. The page previews the same result the
+ * action writes in one batch, including when we cross a previous return. */
+export function beforeEdit(expense: KittyExpense, editId: NodeId) {
+  const edits = expense.edits.filter(isExpenseEdit);
   const patch: ExpensePatch = {};
-
-  const snapshot = target.changes.find((ch) => ch.previousShares || ch.field === "shares");
-  const split = snapshot && priorSplit(expense, snapshot);
-  if (split?.length) patch.shares = split;
-  for (const ch of target.changes) {
-    if (ch.field === "shares") continue;
-    if (ch.new !== undefined && expense[ch.field as keyof KittyExpense] !== ch.new) continue;
-    if (ch.field === "description" && typeof ch.old === "string") patch.description = ch.old;
-    else if (ch.field === "date" && typeof ch.old === "string") patch.date = ch.old;
-    else if (ch.field === "amount" && typeof ch.old === "number") patch.amount = ch.old;
-    else if (ch.field === "origAmount" && typeof ch.old === "number") patch.origAmount = ch.old;
-    else if (ch.field === "origCurrency" && typeof ch.old === "string") patch.origCurrency = ch.old;
-    else if (ch.field === "fxRate" && typeof ch.old === "number") patch.fxRate = ch.old;
-    else if (ch.field === "fxDate" && typeof ch.old === "string") patch.fxDate = ch.old;
-    else if (
-      ch.field === "fxSource" &&
-      (ch.old === "frankfurter" ||
-        ch.old === "group-last" ||
-        ch.old === "manual" ||
-        ch.old === "same-currency")
-    ) {
-      patch.fxSource = ch.old;
+  let shares = recordedSplit(expense.shares);
+  for (const [later, target] of edits.entries()) {
+    for (const field of editableFields) {
+      const old = target.changes.find((change) => change.field === field)?.old;
+      if (typeof old === typeof expense[field]) Object.assign(patch, { [field]: old });
     }
-    else if (ch.field === "payerId" && typeof ch.old === "string") patch.payerId = ch.old;
-    else if (ch.field === "category" && typeof ch.old === "string") {
-      patch.category = ch.old as ExpenseCategory;
-    } else if (ch.field === "voided" && typeof ch.old === "boolean") patch.voided = ch.old;
+    const amount = patch.amount ?? expense.amount;
+    const saved = target.changes.find((c) => c.previousShares)?.previousShares;
+    const weights = target.changes.find((c) => c.field === "shares")?.old;
+    if (saved?.length) {
+      shares = recordedSplit(saved);
+    } else if (weights || target.changes.some(recalculatesSplit)) {
+      // Earlier records kept only weights for a split and just the changed
+      // fields for a total or payer. Use the split at this point in history.
+      const rows = weights ? Object.entries(weights).map(([memberId, weight]) => ({ memberId, weight })) : shares;
+      shares = computeWeightedShares(amount, rows, patch.payerId ?? expense.payerId);
+    }
+    if (target.id === editId) {
+      return { patch: { ...patch, shares }, amount, later, latestEditId: edits[0]!.id };
+    }
   }
-  return patch;
 }
 
 export interface EditExpenseBatchArgs {
@@ -655,22 +635,21 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
       existingByMember.set(row.memberId, row);
   }
   const current = e.shares.filter((row) => existingByMember.get(row.memberId) === row);
-  const financialEdit = changes.findIndex((change) =>
-    ["amount", "origAmount", "payerId", "origCurrency", "fxRate"].includes(change.field));
+  const financialEdit = changes.findIndex(recalculatesSplit);
   let nextShares: readonly DraftShareSpec[] | undefined;
   if (p.shares || financialEdit >= 0) {
     const weights = p.shares ?? current.map((s) => ({ memberId: s.memberId, weight: s.weight ?? 1 }));
-    // Saved cents only apply to their original total. A later amount edit
-    // keeps its total, divided using the split selected above.
-    nextShares = p.shares?.every((s): s is DraftShareSpec => s.amount !== undefined) &&
-        p.shares.reduce((sum, row) => sum + row.amount, 0) === nextAmount
+    nextShares = p.shares?.every((s): s is DraftShareSpec => s.amount !== undefined)
       ? p.shares
       : computeWeightedShares(nextAmount, weights, nextPayerId);
     // Keep one snapshot on the split change, or on the financial change that
     // caused the recalculation. The summary then lists only what was edited.
     const snapshot = { previousShares: e.shares, nextShares };
-    if (!sameSplit(e.shares, nextShares) || current.some((s) => s.expenseId !== e.id) ||
-        (financialEdit < 0 && nextShares.some((s) => existingByMember.get(s.memberId)?.amount !== s.amount))) {
+    if (e.shares.length !== nextShares.length || nextShares.some((s, i) => {
+      const old = e.shares[i];
+      return old?.expenseId !== e.id || old.memberId !== s.memberId || (old.weight ?? 1) !== s.weight ||
+        (financialEdit < 0 && old.amount !== s.amount);
+    })) {
       changes.push({
         field: "shares",
         old: Object.fromEntries(current.map((s) => [s.memberId, s.weight ?? 1])),
@@ -688,14 +667,13 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
 
   const calls: BatchCallItem[] = [];
 
-  if (p.description !== undefined || setProps.length > 0) {
+  const rename = p.description !== undefined && p.description !== e.description;
+  if (rename || setProps.length > 0) {
     calls.push({
       action: "node.update",
       input: {
         id: e.id,
-        ...(p.description !== undefined && p.description !== e.description
-          ? { text: p.description }
-          : {}),
+        ...(rename ? { text: p.description } : {}),
         ...(unsetFields.length > 0 ? { unsetProps: unsetFields.map((field) => ({ field })) } : {}),
         ...(setProps.length > 0 ? { setProps } : {}),
       },
@@ -774,7 +752,7 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
   }
 
   const editId = makeKittyNodeId("edt");
-  const summary = formatChangeSummary(changes, args.members, args.baseCurrency) || "Kept later edits";
+  const summary = formatChangeSummary(changes, args.members, args.baseCurrency) || "Returned to the same values";
   const editProps: { field: string; value: PropValue }[] = [
     { field: F.expense, value: { t: "ref", v: e.id } },
     { field: F.editWhoName, value: { t: "str", v: args.whoName } },

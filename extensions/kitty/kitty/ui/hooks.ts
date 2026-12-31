@@ -17,6 +17,13 @@ import {
   type KittyMember,
 } from "../schema.ts";
 
+/** A toast can outlive its edit. Undo must never include an unseen edit. */
+export function undoLatest(expenseId: NodeId, editId: NodeId, voided?: boolean) {
+  return voided === undefined
+    ? invokeAction("ext.kitty.revert", { expenseId, editId, latestEditId: editId })
+    : invokeAction(voided ? "ext.kitty.restore" : "ext.kitty.void", { expenseId });
+}
+
 /** Tiny shared event bus so opening a group/expense in GroupPage scopes the Kitty Dock too. */
 interface KittyUiFocus {
   readonly groupId: NodeId | null;

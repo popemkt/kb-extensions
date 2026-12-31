@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NodeId, Person, PropValue } from "kb-ext-sdk";
 import { invokeAction, useActionAvailable, useNode, useQuery } from "kb-ext-sdk/page";
-import { KITTY_REFUSAL_PREFIX } from "../guard.ts";
+import { KITTY_REFUSAL_PREFIX } from "../check.ts";
 import { callerMemberIdFor, isKnownPerson } from "../identity.ts";
 import {
   decodeExpense,
@@ -241,7 +241,7 @@ export function useKittyIdentityActions(groupId: NodeId | null | undefined, refr
     onToast?.("Link removed.", ids.length === 1 ? "Undo" : undefined, ids.length === 1 ? () => void claim(ids[0]) : undefined);
   });
   const claim = (memberId?: NodeId) => run("ext.kitty.claim", memberId !== undefined ? { groupId, memberId } : { groupId }, (out) =>
-    onToast?.(`You’re ${typeof out["memberName"] === "string" ? out["memberName"] : "linked"} here.`, "Not me", () => void unclaim()));
+    onToast?.(`You’re ${typeof out["memberName"] === "string" ? out["memberName"] : "linked"} here. To undo, choose Not me.`, "Not me", () => void unclaim()));
   return { claiming, claim, unclaim };
 }
 

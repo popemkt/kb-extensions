@@ -18,13 +18,16 @@ Author: `popemkt` · License: `MIT`
   - Open to agents (`mode: read`): `ext.kitty.draft` (also open to paired `capture-device` callers), `ext.kitty.ask`, `ext.kitty.whoami`.
   - Approval required (`mode: write, approval: required`): `ext.kitty.add`, `ext.kitty.edit`, `ext.kitty.revert`, `ext.kitty.void`, `ext.kitty.restore`, `ext.kitty.settle`.
   - Person only (`mode: write, callers: ["person"]`): `ext.kitty.claim`, `ext.kitty.unclaim`.
-- **Commit guard (`kitty.ledger-integrity`)**: refuses negative or non-integer amounts, shares that do not sum exactly to the expense amount, deletion or tampering of `#kitty-edit` records, any change to a confirmed expense or its shares (including raw `kb set`) without a new `#kitty-edit` record in the same transaction, and any change to `kitty.f.personId` by anyone other than the acting human it names (with `store.restore` and human `node.putBack` exempt).
+- **Ledger check** (`kitty.ledger-integrity`) validates amounts and rates when they change. A confirmed expense stays in its group. Changing its details or shares requires a new `#kitty-edit` row in the same write. A new or changed split must add up to the expense. Edit records stay intact. Personal notes under ledger rows remain editable even when an older amount is invalid.
+- **Member links** are locked to Kitty. Use **Not me** to undo a claim. To put a link back, claim the member again. Clear a link before deleting its member. Switching off Kitty leaves the lock in place.
 - **Page UI**:
   - Sidebar (`SidebarSectionPoint`): a **Kitty** section listing the store's `#kitty-group` nodes by name (live as groups are added, renamed, or deleted), opening each group in the node's default view (Kitty's group view by default, unless overridden), with a short empty state to create a `#kitty-group`.
   - Desktop (Look B): follows kb's design system tokens (`--background`, `--foreground`, `--primary`, `--radius`, hairlines), with the `#kitty-group` page (balances diverging bar, fewest-transfer settle-up with Mark paid + Undo, sentence search with live preview & removable filter chips, day-grouped sortable ledger, inline expense detail & edit timeline) and the right-edge Kitty dock (`DockPoint`).
   - Phone (`<= 720px`, tested down to `360px`, Look A): responsive pocket-ledger layout with monospaced figures, debts in brackets, highlighter on proposals, `Chat / Ledger / Balances` tabs, detail as a slide-in sheet, and 44 px touch targets.
 
 ## Install and trust
+
+Update kb first. This version requires a server SDK with `validationChecks`. An older kb stops Kitty before any of its actions can run. Updating and trusting Kitty keeps existing links.
 
 ```sh
 kb ext install kitty@kb
@@ -50,4 +53,4 @@ In v1, a group shares one kb store hosted behind `tailscale serve` (or another c
 - **Storage**: none outside kb's graph (receipt photos are stored via kb's `asset.upload`).
 - **Secrets**: none.
 - **Page power**: `full` (standard for kb extension page halves today).
-- **Read-control limit**: kb currently has no per-node read control, so anyone who can reach the shared `kb ui` server can read the entire store, including the ledger. Ledger mutations require approval (`approval: required`), `ext.kitty.claim` and `ext.kitty.unclaim` are person-only (`callers: ["person"]`) with no separate approval, and `kitty.ledger-integrity` guards every write.
+- **Read-control limit**: kb currently has no per-node read control, so anyone who can reach the shared `kb ui` server can read the entire store, including the ledger. Ledger mutations require approval (`approval: required`), `ext.kitty.claim` and `ext.kitty.unclaim` are person-only (`callers: ["person"]`) with no separate approval, and the ledger check runs on the server and CLI while Kitty is trusted and enabled. A whole-store backup restore and an offline Git merge bypass these checks.

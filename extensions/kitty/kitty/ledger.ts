@@ -149,6 +149,10 @@ export function decodeEditRecord(
   };
 }
 
+export function expenseStatusOf(node: RawNodeLike): ExpenseStatus {
+  return strPropOf(node, KITTY_FIELDS.status) === "draft" ? "draft" : "confirmed";
+}
+
 export function decodeExpense(
   node: RawNodeLike,
   groupId: NodeId | null,
@@ -191,8 +195,7 @@ export function decodeExpense(
       : "chat";
   const kindRaw = strPropOf(node, KITTY_FIELDS.kind);
   const kind: ExpenseKind = kindRaw === "transfer" ? "transfer" : "expense";
-  const statusRaw = strPropOf(node, KITTY_FIELDS.status);
-  const status: ExpenseStatus = statusRaw === "draft" ? "draft" : "confirmed";
+  const status = expenseStatusOf(node);
 
   const fxSourceRaw = strPropOf(node, KITTY_FIELDS.fxSource);
   const origCur = (strPropOf(node, KITTY_FIELDS.origCurrency) ?? "EUR").toUpperCase();

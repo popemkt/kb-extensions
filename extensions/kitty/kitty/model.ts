@@ -58,6 +58,17 @@ export const KITTY_FIELDS = {
   revertsEdit: "kitty.f.revertsEdit",
 } as const;
 
+/** The fields Kitty seeds and protects on each ledger row. */
+const F = KITTY_FIELDS;
+export const LEDGER_FIELDS = {
+  expense: [
+    F.date, F.amount, F.origAmount, F.origCurrency, F.fxRate, F.fxDate, F.fxSource,
+    F.payer, F.category, F.via, F.kind, F.status, F.voided, F.receipt, F.createdBy,
+  ],
+  share: [F.expense, F.member, F.weight, F.exactAmount, F.shareAmount],
+  edit: [F.expense, F.editWho, F.editWhoName, F.editWhen, F.editVia, F.editChanges, F.editPrompt, F.editKind, F.revertsEdit],
+} as const;
+
 /** Settings fields attached to sys.extension.kitty via sys.f.configures. */
 export const KITTY_SETTINGS = {
   defaultCurrency: "kitty.s.defaultCurrency",

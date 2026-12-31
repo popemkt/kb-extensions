@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { CommitCall, KbNode, NodeId, NodeWrite } from "kb-ext-sdk";
-import { KITTY_REFUSAL_PREFIX, kittyCommitRefusal } from "../../extensions/kitty/kitty/guard.ts";
+import { ANA_LOGIN, openKittyStore } from "./kb-harness.ts";
+import type { ValidationWrite, KbNode, NodeId, NodeWrite } from "kb-ext-sdk";
+import { KITTY_REFUSAL_PREFIX, kittyRefusal } from "../../extensions/kitty/kitty/check.ts";
 import {
   buildAddExpenseBatch,
   buildEditExpenseBatch,
@@ -74,20 +75,112 @@ function editNode(id: NodeId, expenseId: NodeId, kind: "edit" | "revert" | "void
   });
 }
 
-function makeCall(graph: readonly KbNode[], writes: readonly NodeWrite[]): CommitCall {
+function makeCall(graph: readonly KbNode[], writes: readonly NodeWrite[]): ValidationWrite {
   const byId = new Map(graph.map((n) => [n.id, n]));
-  return {
-    invocation: { id: "node.batch", input: {}, actor: "human", approved: true },
-    action: { id: "node.batch", mode: { kind: "write" } },
-    family: null,
-    within: [],
-    signal: new AbortController().signal,
-    writes,
-    nodeOf: (id) => byId.get(id),
-  };
+  const final = new Map(byId);
+  for (const { before, after } of writes) {
+    if (after) final.set(after.id, after);
+    else if (before) final.delete(before.id);
+  }
+  return { writes, before: { get: (id) => byId.get(id) }, after: (id) => final.get(id) };
 }
 
-describe("Kitty commit guard", () => {
+describe("Kitty ledger check", () => {
+  test("an audit can hold a personal note, but a script cannot change it and an import cannot add a negative item", async () => {
+    const store = await openKittyStore();
+    const call = (action: string, input: Record<string, unknown>) => store.call(ANA_LOGIN, action, input);
+    try {
+      const added = await call("ext.kitty.add", {
+        groupId: "g.stuff", description: "Dinner", origAmount: 2400, payerId: "m.sam",
+        shares: [{ memberId: "m.alex", weight: 1 }],
+      });
+      expect(added.status).toBe("succeeded");
+      const { expenseId } = added.output as { expenseId: string };
+      const changed = await call("ext.kitty.edit", { expenseId, patch: { description: "Dinner for two" } });
+      expect(changed.status).toBe("succeeded");
+      const { editId } = changed.output as { editId: string };
+      const id = "n.personal";
+      expect((await call("node.add", { id, parent: editId, text: "My note" })).status).toBe("succeeded");
+      const update = (subject: string) => store.call(ANA_LOGIN, "node.update", { id: subject, text: "Updated" }, {
+        approved: true, script: { subject, grant: { reads: "subject", actions: ["node.update"] } },
+      });
+      expect((await update(id)).status).toBe("succeeded");
+      expect((await update(editId)).message).toContain("immutable");
+      expect((await call("node.delete", { id })).status).toBe("succeeded");
+      expect(await call("node.addTree", { parent: null, outline: "- Food #kitty-item\n  - Item amount:: -1" }))
+        .toMatchObject({ status: "failed", details: { decidedBy: { plugin: "kitty" } } });
+    } finally {
+      await store.stop();
+    }
+  }, 30000);
+
+  test("an old amount, split or item error does not block a note or an unrelated edit", () => {
+    const expense = confirmedExpense("e", -2, ["s"]);
+    const share = shareNode("s", "e", "m", -2);
+    const item = makeNode("food", "Food", { "sys.f.type": [{t:"ref", v:T.item}], [F.itemAmount]: [{t:"num",v:-2}] });
+    const edit = editNode("audit", "e", "edit");
+    for (const parent of [expense, share, item, edit]) {
+      const note = makeNode("note", "memo", {});
+      const withNote = {
+        ...parent,
+        children: [...parent.children, note.id],
+        props: { ...parent.props, "sys.f.changedByOthers": [{ t: "bool" as const, v: true }] },
+      };
+      expect(kittyRefusal(makeCall([expense, share, item, edit], [
+        { before: parent, after: withNote }, { before: undefined, after: note },
+      ]))).toBeNull();
+    }
+    expect(kittyRefusal(makeCall([expense, share], [
+      { before: expense, after: { ...expense, text: "Reworded", children: ["s", edit.id] } },
+      { before: undefined, after: edit },
+    ]))).toBeNull();
+    const worse = confirmedExpense("e", -3, ["s", edit.id]);
+    expect(kittyRefusal(makeCall([expense, share], [
+      { before: expense, after: worse }, { before: undefined, after: edit },
+    ]))).toContain("positive integer");
+    expect(kittyRefusal(makeCall([item], [
+      { before: item, after: { ...item, props: { ...item.props, [F.itemAmount]: [{t:"num",v:-3}] } } },
+    ]))).toContain("minor units");
+  });
+
+  test("old expenses without a status count in the ledger and still require an audit", () => {
+    const { [F.status]: _, ...props } = confirmedExpense("e", 12, ["s"]).props;
+    const before = makeNode("e", "Dinner", props, ["s"]);
+    const share = shareNode("s", "e", "m", 12);
+    const check = (after?: KbNode) => kittyRefusal(makeCall([before, share], [{ before, after }]));
+    expect(check({ ...before, children: ["s", "note"] })).toBeNull();
+    expect(check({ ...before, text: "Changed" })).toContain("without a #kitty-edit");
+    expect(check()).toContain("cannot be deleted");
+    expect(check({ ...before, props: { ...props, [F.createdBy]: [{ t: "ref", v: "m.other" }] } }))
+      .toContain("without a #kitty-edit");
+  });
+
+  test("a changed split still has to balance even with an audit row", () => {
+    const expense = confirmedExpense("e", 10, ["s"]);
+    const share = shareNode("s", "e", "m", 8);
+    const edit = editNode("audit", "e", "edit");
+    const change = (amount: number) => kittyRefusal(makeCall([expense, share], [
+      { before: expense, after: { ...expense, children: ["s", edit.id] } },
+      { before: share, after: shareNode("s", "e", "m", amount) },
+      { before: undefined, after: edit },
+    ]));
+    expect(change(9)).toContain("sum to 9");
+    expect(change(10)).toBeNull();
+  });
+
+  test("an ordinary write cannot detach, delete or rewrite an audit", () => {
+    const expense = confirmedExpense("e", 12, ["s", "audit"]);
+    const share = shareNode("s", "e", "m", 12);
+    const edit = editNode("audit", "e", "edit");
+    for (const write of [
+      { before: edit, after: undefined },
+      { before: edit, after: { ...edit, text: "Changed" } },
+      { before: edit, after: { ...edit, props: { ...edit.props, [F.editChanges]: [] } } },
+      { before: edit, after: { ...edit, props: { ...edit.props, "sys.f.type": [] } } },
+      { before: expense, after: { ...expense, children: ["s"] } },
+    ]) expect(kittyRefusal(makeCall([expense, share, edit], [write]))).toContain("immutable");
+  });
+
   test("accepts adding a new confirmed expense whose shares sum exactly", () => {
     const exp = confirmedExpense("e.1", 3000, ["s.1", "s.2"]);
     const s1 = shareNode("s.1", "e.1", "m.ana", 1500);
@@ -97,7 +190,7 @@ describe("Kitty commit guard", () => {
       { before: undefined, after: s1 },
       { before: undefined, after: s2 },
     ]);
-    expect(kittyCommitRefusal(call)).toBeNull();
+    expect(kittyRefusal(call)).toBeNull();
   });
 
   test("refuses shares that do not sum to expense amount", () => {
@@ -109,7 +202,7 @@ describe("Kitty commit guard", () => {
       { before: undefined, after: s1 },
       { before: undefined, after: s2 },
     ]);
-    const msg = kittyCommitRefusal(call);
+    const msg = kittyRefusal(call);
     expect(msg).toStartWith(KITTY_REFUSAL_PREFIX);
     expect(msg).toContain("sum to 2900, expected 3000");
   });
@@ -117,7 +210,7 @@ describe("Kitty commit guard", () => {
   test("refuses negative expense amounts and negative share amounts", () => {
     const negExp = confirmedExpense("e.neg", -500, ["s.1"]);
     const s1 = shareNode("s.1", "e.neg", "m.ana", -500);
-    const negMsg = kittyCommitRefusal(
+    const negMsg = kittyRefusal(
       makeCall([], [
         { before: undefined, after: negExp },
         { before: undefined, after: s1 },
@@ -129,7 +222,7 @@ describe("Kitty commit guard", () => {
     const okExp = confirmedExpense("e.ok", 1000, ["s.a", "s.b"]);
     const badShare = shareNode("s.a", "e.ok", "m.ana", -100);
     const bigShare = shareNode("s.b", "e.ok", "m.bo", 1100);
-    const badShareMsg = kittyCommitRefusal(
+    const badShareMsg = kittyRefusal(
       makeCall([], [
         { before: undefined, after: okExp },
         { before: undefined, after: badShare },
@@ -147,7 +240,7 @@ describe("Kitty commit guard", () => {
     const afterExp = makeNode(beforeExp.id, "Renamed without edit", beforeExp.props, beforeExp.children);
 
     const call = makeCall([beforeExp, s1, s2], [{ before: beforeExp, after: afterExp }]);
-    const msg = kittyCommitRefusal(call);
+    const msg = kittyRefusal(call);
     expect(msg).toStartWith(KITTY_REFUSAL_PREFIX);
     expect(msg).toContain("without a #kitty-edit record");
   });
@@ -167,18 +260,18 @@ describe("Kitty commit guard", () => {
         { before: s2, after: s2After },
       ],
     );
-    expect(kittyCommitRefusal(call)).toContain("without a #kitty-edit record");
+    expect(kittyRefusal(call)).toContain("without a #kitty-edit record");
   });
 
   test("refuses deleting a confirmed expense or modifying/deleting an existing #kitty-edit", () => {
     const exp = confirmedExpense("e.1", 3000, ["s.1"]);
     const s1 = shareNode("s.1", "e.1", "m.ana", 3000);
-    const delExpMsg = kittyCommitRefusal(makeCall([exp, s1], [{ before: exp, after: undefined }]));
+    const delExpMsg = kittyRefusal(makeCall([exp, s1], [{ before: exp, after: undefined }]));
     expect(delExpMsg).toStartWith(KITTY_REFUSAL_PREFIX);
     expect(delExpMsg).toContain("cannot be deleted");
 
     const ed = editNode("ed.1", "e.1", "edit");
-    const delEditMsg = kittyCommitRefusal(makeCall([exp, s1, ed], [{ before: ed, after: undefined }]));
+    const delEditMsg = kittyRefusal(makeCall([exp, s1, ed], [{ before: ed, after: undefined }]));
     expect(delEditMsg).toStartWith(KITTY_REFUSAL_PREFIX);
     expect(delEditMsg).toContain("immutable");
   });
@@ -194,7 +287,7 @@ describe("Kitty commit guard", () => {
     const s2Edited = shareNode("s.2", "e.1", "m.bo", 2000);
     const ed1 = editNode("ed.1", "e.1", "edit");
     expect(
-      kittyCommitRefusal(
+      kittyRefusal(
         makeCall(
           [exp, s1, s2],
           [
@@ -211,7 +304,7 @@ describe("Kitty commit guard", () => {
     const expReverted = confirmedExpense("e.1", 3000, ["s.1", "s.2", "ed.1", "ed.2"]);
     const ed2 = editNode("ed.2", "e.1", "revert");
     expect(
-      kittyCommitRefusal(
+      kittyRefusal(
         makeCall(
           [expEdited, s1Edited, s2Edited, ed1],
           [
@@ -228,7 +321,7 @@ describe("Kitty commit guard", () => {
     const expVoided = confirmedExpense("e.1", 3000, ["s.1", "s.2", "ed.1", "ed.2", "ed.3"], true);
     const ed3 = editNode("ed.3", "e.1", "void");
     expect(
-      kittyCommitRefusal(
+      kittyRefusal(
         makeCall(
           [expReverted, s1, s2, ed1, ed2],
           [
@@ -248,7 +341,7 @@ describe("Kitty commit guard", () => {
     );
     const ed4 = editNode("ed.4", "e.1", "restore");
     expect(
-      kittyCommitRefusal(
+      kittyRefusal(
         makeCall(
           [expVoided, s1, s2, ed1, ed2, ed3],
           [
@@ -286,7 +379,7 @@ describe("Kitty commit guard", () => {
         { before: exp, after: exp },
       ],
     );
-    expect(kittyCommitRefusal(moveToBucket)).toBe(
+    expect(kittyRefusal(moveToBucket)).toBe(
       "Kept by Kitty — change it in Kitty. Moving an expense would take it out of Lisbon trip.",
     );
 
@@ -298,7 +391,7 @@ describe("Kitty commit guard", () => {
         { before: exp, after: exp },
       ],
     );
-    expect(kittyCommitRefusal(detachToRoot)).toBe(
+    expect(kittyRefusal(detachToRoot)).toBe(
       "Kept by Kitty — change it in Kitty. Moving an expense would take it out of Lisbon trip.",
     );
   });
@@ -320,7 +413,7 @@ describe("Kitty commit guard", () => {
       [groupBefore, exp1, exp2, s1, s2],
       [{ before: groupBefore, after: groupAfter }],
     );
-    expect(kittyCommitRefusal(reorder)).toBeNull();
+    expect(kittyRefusal(reorder)).toBeNull();
   });
 
   test("allows owner notes (non-Kitty nodes) under a confirmed expense and ignores them in balances", () => {
@@ -332,7 +425,7 @@ describe("Kitty commit guard", () => {
 
     // Adding an owner note as child of confirmed expense is allowed
     expect(
-      kittyCommitRefusal(
+      kittyRefusal(
         makeCall(
           [expBefore, s1, s2],
           [
@@ -346,12 +439,12 @@ describe("Kitty commit guard", () => {
     // Editing the owner note is allowed
     const noteEdited = makeNode("n.note1", "Got receipt copy", {}, []);
     expect(
-      kittyCommitRefusal(makeCall([expWithNote, s1, s2, note], [{ before: note, after: noteEdited }])),
+      kittyRefusal(makeCall([expWithNote, s1, s2, note], [{ before: note, after: noteEdited }])),
     ).toBeNull();
 
     // Deleting the owner note is allowed
     expect(
-      kittyCommitRefusal(
+      kittyRefusal(
         makeCall(
           [expWithNote, s1, s2, noteEdited],
           [
@@ -388,7 +481,7 @@ describe("Kitty commit guard", () => {
     const exp = confirmedExpense("e.1", 3000, ["s.1", "s.2"]);
     const s1Retitled = makeNode(s1.id, "Forged share label", s1.props, s1.children);
 
-    const msg = kittyCommitRefusal(makeCall([exp, s1, s2], [{ before: s1, after: s1Retitled }]));
+    const msg = kittyRefusal(makeCall([exp, s1, s2], [{ before: s1, after: s1Retitled }]));
     expect(msg).toStartWith(KITTY_REFUSAL_PREFIX);
     expect(msg).toContain("without a #kitty-edit record");
   });
@@ -401,7 +494,7 @@ describe("Kitty commit guard", () => {
     const bucketBefore = makeNode("n.bucket", "Other", {}, []);
     const bucketAfter = makeNode("n.bucket", "Other", {}, ["s.1"]);
 
-    const msg = kittyCommitRefusal(
+    const msg = kittyRefusal(
       makeCall(
         [expBefore, s1, s2, bucketBefore],
         [
@@ -444,7 +537,7 @@ describe("Kitty commit guard", () => {
       ],
     });
 
-    // Materialize the add batch into a CommitCall and validate through the guard
+    // Materialize the add batch into a ValidationWrite and validate the final writes
     const graph = new Map<NodeId, KbNode>();
     const addWrites: NodeWrite[] = [];
     for (const c of addBatch.calls) {
@@ -468,9 +561,9 @@ describe("Kitty commit guard", () => {
     for (const node of graph.values()) {
       addWrites.push({ before: undefined, after: node });
     }
-    expect(kittyCommitRefusal(makeCall([], addWrites))).toBeNull();
+    expect(kittyRefusal(makeCall([], addWrites))).toBeNull();
 
-    // Now decode and run buildEditExpenseBatch, materialize it, and validate through the guard
+    // Now decode and run buildEditExpenseBatch, materialize it, and validate the final writes
     const decoded = decodeExpense(
       graph.get("e.batch")!,
       "g.1",
@@ -531,6 +624,6 @@ describe("Kitty commit guard", () => {
       before: graph.get(id),
       after: afterGraph.get(id),
     }));
-    expect(kittyCommitRefusal(makeCall([...graph.values()], editWrites))).toBeNull();
+    expect(kittyRefusal(makeCall([...graph.values()], editWrites))).toBeNull();
   });
 });

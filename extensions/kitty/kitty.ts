@@ -1,9 +1,10 @@
 /**
  * Kitty: shared group expenses as plain kb nodes, settled in the fewest transfers.
- * Server half: seeds the six Kitty tags, fields, settings, and views; guards every
- * write to enforce ledger integrity; and registers draft, add, edit, revert, void,
+ * Server half: seeds the six Kitty tags, fields, settings, and views; checks ledger
+ * writes and registers draft, add, edit, revert, void,
  * restore, settle, ask, and whoami actions.
  */
+import * as sdk from "kb-ext-sdk";
 import {
   ActionPoint,
   Effect,
@@ -13,7 +14,6 @@ import {
   declarationPlugin,
   definePlugin,
   extensionNamespace,
-  guardAction,
   invokeAction,
   provideAction,
   type ActionSchema,
@@ -30,7 +30,6 @@ import {
   pickAskQueryByRules,
 } from "./kitty/ai.ts";
 import { resolveFxRate } from "./kitty/fx.ts";
-import { kittyCommitRefusal } from "./kitty/guard.ts";
 import {
   CLAIM_CALLERS,
   NO_IDENTITY_MESSAGE,
@@ -84,6 +83,8 @@ import {
   type KittyGroup,
   type KittyMember,
 } from "./kitty/schema.ts";
+
+if (sdk.validationChecks !== true) throw new Error("Kitty needs a newer kb: update kb first");
 
 export { declaration };
 
@@ -1364,13 +1365,21 @@ const claimEffect = Effect.fn("ext.kitty.claim")(function* (input: { readonly gr
   const target = members.find((m) => m.id === input.memberId);
   if (target === undefined) return yield* Effect.fail(coded("not_found", `Member ${input.memberId} is not in group ${group.name}.`));
   if (target.personId === person.id) return { groupId: group.id, memberId: target.id, memberName: target.name, personId: person.id, created: false };
-  if (target.personId !== null) return yield* Effect.fail(coded("conflict", `${target.name} is already claimed by ${displayPersonId(target.personId)}.`));
+  const occupied = (id: string) => coded("conflict", `${target.name} is already claimed by ${displayPersonId(id)}.`);
+  if (target.personId !== null) return yield* Effect.fail(occupied(target.personId));
   if (existingMine !== undefined) return yield* Effect.fail(coded("conflict", `You are already linked to ${existingMine.name} in ${group.name}.`));
-  yield* writeOrFail("node.update", {
+  const claim = yield* invokeAction("node.update", {
     id: target.id,
-    unsetProps: [{ field: KITTY_FIELDS.personId }],
+    requireUnset: [KITTY_FIELDS.personId],
     setProps: [{ field: KITTY_FIELDS.personId, value: { t: "str", v: person.id } }],
   });
+  if (claim.status === "failed") {
+    if (claim.code === "conflict") {
+      const winner = decodeMember((yield* getSubtree(target.id, 0)).root).personId;
+      if (winner !== null) return yield* Effect.fail(occupied(winner));
+    }
+    return yield* Effect.fail(coded(claim.code, claim.message, claim.details));
+  }
   return { groupId: group.id, memberId: target.id, memberName: target.name, personId: person.id, created: false };
 });
 
@@ -1380,7 +1389,10 @@ const unclaimEffect = Effect.fn("ext.kitty.unclaim")(function* (input: { readonl
   const { group, members } = yield* loadGroupMembers(input.groupId);
   const mine = members.filter((m) => m.personId === person.id);
   if (mine.length === 0) return yield* Effect.fail(coded("conflict", `You are not linked to any member in ${group.name}.`));
-  yield* writeOrFail("node.batch", { calls: mine.map((m) => ({ action: "node.update", input: { id: m.id, unsetProps: [{ field: KITTY_FIELDS.personId }] } })) });
+  const link = { field: KITTY_FIELDS.personId, value: { t: "str", v: person.id } };
+  yield* writeOrFail("node.batch", {
+    calls: mine.map(({ id }) => ({ action: "node.update", input: { id, unsetProps: [link] } })),
+  });
   return { groupId: group.id, memberIds: mine.map((m) => m.id), unclaimed: true };
 });
 
@@ -1391,21 +1403,6 @@ export default definePlugin({
     Effect.all(
       [
         ctx.plugin(declarationPlugin(declaration)),
-        guardAction(
-          ctx,
-          "every write",
-          {
-            commit: (call) => {
-              const refusal = kittyCommitRefusal(call);
-              return Effect.succeed(
-                refusal === null
-                  ? { decision: "allow" as const }
-                  : { decision: "deny" as const, rule: "kitty.ledger-integrity", message: refusal },
-              );
-            },
-          },
-          "ledger-integrity",
-        ),
         ctx.contribute(
           ActionPoint,
           provideAction({

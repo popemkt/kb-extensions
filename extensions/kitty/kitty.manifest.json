@@ -4,6 +4,7 @@
   "homepage": "https://github.com/popemkt/kb-extensions/tree/main/extensions/kitty",
   "repository": "https://github.com/popemkt/kb-extensions",
   "license": "MIT",
+  "locks": { "fields": { "kitty.f.personId": { "edit": "unclaim" } } },
   "capabilities": {
     "network": { "hosts": ["api.frankfurter.dev"] },
     "storage": [],

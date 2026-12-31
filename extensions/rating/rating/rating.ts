@@ -1,9 +1,7 @@
 import {
   FIELD_TYPE_OPTIONS,
   defineExtension,
-  type CommitCall,
   type KbNode,
-  type NodeId,
   type PropValue,
 } from "kb-ext-sdk";
 
@@ -25,34 +23,6 @@ export function ratingError(value: PropValue): string | null {
   return whole ? null : `a rating is a whole number of stars, 1 to ${MOST}`;
 }
 
-/** The type a field names, as the commit will hold it: its own write first, else the graph's. */
-function typeOf(call: CommitCall, fieldId: NodeId): NodeId | undefined {
-  const written = call.writes.find(({ after }) => after?.id === fieldId)?.after;
-  const field = written ?? call.nodeOf(fieldId);
-  const [type] = field?.props[FIELD_TYPE_OPTIONS.field] ?? [];
-  return type?.t === "ref" ? type.v : undefined;
-}
-
-/**
- * Why a commit writes a value no field of stars may hold, or null. Only the
- * values it adds are asked, so a node that held a bad one before it was
- * installed can still be edited.
- */
-export function ratingRefusal(call: CommitCall): string | null {
-  for (const { before, after } of call.writes) {
-    for (const [fieldId, values] of Object.entries(after?.props ?? {})) {
-      if (typeOf(call, fieldId) !== STARS_TYPE) continue;
-      const held = new Set((before?.props[fieldId] ?? []).map((v) => JSON.stringify(v)));
-      for (const value of values) {
-        if (held.has(JSON.stringify(value))) continue;
-        const error = ratingError(value);
-        if (error !== null) return `${fieldId}: ${error}`;
-      }
-    }
-  }
-  return null;
-}
-
 /**
  * The declaration: the stars type, which stores as a number, so kb's store,
  * `kb set` and queries read a rating as one; and a `rating` field of it, one
@@ -62,6 +32,26 @@ export function ratingRefusal(call: CommitCall): string | null {
 export const declaration = defineExtension({
   name: "rating",
   label: "Rating",
+  graph: {
+    check: {
+      kind: "validation",
+      decide(write) {
+        for (const { before, after } of write.writes) {
+          for (const [field, values] of Object.entries(after?.props ?? {})) {
+            const type = write.after(field)?.props[FIELD_TYPE_OPTIONS.field]?.[0];
+            if (type?.t !== "ref" || type.v !== STARS_TYPE) continue;
+            const held = new Set((before?.props[field] ?? []).map((v) => JSON.stringify(v)));
+            for (const value of values) {
+              if (held.has(JSON.stringify(value))) continue;
+              const error = ratingError(value);
+              if (error !== null) return { code: "forbidden", rule: STARS, message: `${field}: ${error}` };
+            }
+          }
+        }
+        return null;
+      },
+    },
+  },
   seed: (at): readonly KbNode[] => [
     {
       id: RATING,

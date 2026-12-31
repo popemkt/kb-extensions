@@ -9,7 +9,7 @@ import { MOST, STARS, declaration, ratingError } from "./rating/rating.ts";
 
 /**
  * A rating's row of data: its stars are always shown (`swatch`), and a press
- * on one commits it. It reads a number, and refuses what the guard refuses.
+ * on one commits it. It reads a number, and refuses what the check refuses.
  */
 const spec: ValueKindSpec = {
   editor: "swatch",

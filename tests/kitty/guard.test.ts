@@ -88,6 +88,22 @@ function makeCall(graph: readonly KbNode[], writes: readonly NodeWrite[]): Commi
 }
 
 describe("Kitty commit guard", () => {
+  test("a note under an older ledger row leaves its existing errors alone", () => {
+    const expense = confirmedExpense("e", -1, ["s", "audit"]);
+    const share = shareNode("s", "e", "m", -1);
+    const audit = editNode("audit", "e", "edit");
+    const item = makeNode("food", "Food", {
+      "sys.f.type": [{ t: "ref", v: T.item }], [F.itemAmount]: [{ t: "num", v: -1 }],
+    });
+    for (const before of [expense, share, item, audit]) {
+      const note = makeNode("note", "My note", {});
+      const after = { ...before, children: [...before.children, note.id] };
+      expect(kittyCommitRefusal(makeCall([expense, share, item, audit], [
+        { before, after }, { before: undefined, after: note },
+      ]))).toBeNull();
+    }
+  });
+
   test("accepts adding a new confirmed expense whose shares sum exactly", () => {
     const exp = confirmedExpense("e.1", 3000, ["s.1", "s.2"]);
     const s1 = shareNode("s.1", "e.1", "m.ana", 1500);

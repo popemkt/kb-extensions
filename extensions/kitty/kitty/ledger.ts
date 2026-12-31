@@ -149,16 +149,12 @@ export function decodeEditRecord(
   };
 }
 
-export function decodeExpense(
+/** Both the ledger and its write check classify a child in the same order. */
+export function expenseRows(
   node: RawNodeLike,
-  groupId: NodeId | null,
   childLookup: (id: NodeId) => RawNodeLike | undefined,
-  memberLookup: (id: NodeId) => string | undefined,
-): KittyExpense | null {
-  const amount = numPropOf(node, KITTY_FIELDS.amount);
-  const payerId = refPropOf(node, KITTY_FIELDS.payer);
-  if (amount === undefined || payerId === undefined) return null;
-
+  memberLookup: (id: NodeId) => string | undefined = () => undefined,
+) {
   const shares: KittyShare[] = [];
   const items: KittyReceiptItem[] = [];
   const edits: KittyEditRecord[] = [];
@@ -176,6 +172,24 @@ export function decodeExpense(
     }
   }
 
+  return { shares, items, edits };
+}
+
+export function expenseStatusOf(node: RawNodeLike): ExpenseStatus {
+  return strPropOf(node, KITTY_FIELDS.status) === "draft" ? "draft" : "confirmed";
+}
+
+export function decodeExpense(
+  node: RawNodeLike,
+  groupId: NodeId | null,
+  childLookup: (id: NodeId) => RawNodeLike | undefined,
+  memberLookup: (id: NodeId) => string | undefined,
+): KittyExpense | null {
+  const amount = numPropOf(node, KITTY_FIELDS.amount);
+  const payerId = refPropOf(node, KITTY_FIELDS.payer);
+  if (amount === undefined || payerId === undefined) return null;
+
+  const { shares, items, edits } = expenseRows(node, childLookup, memberLookup);
   edits.sort((a, b) => b.when.localeCompare(a.when) || b.id.localeCompare(a.id));
 
   const catRaw = strPropOf(node, KITTY_FIELDS.category) ?? "Other";
@@ -191,8 +205,7 @@ export function decodeExpense(
       : "chat";
   const kindRaw = strPropOf(node, KITTY_FIELDS.kind);
   const kind: ExpenseKind = kindRaw === "transfer" ? "transfer" : "expense";
-  const statusRaw = strPropOf(node, KITTY_FIELDS.status);
-  const status: ExpenseStatus = statusRaw === "draft" ? "draft" : "confirmed";
+  const status = expenseStatusOf(node);
 
   const fxSourceRaw = strPropOf(node, KITTY_FIELDS.fxSource);
   const origCur = (strPropOf(node, KITTY_FIELDS.origCurrency) ?? "EUR").toUpperCase();

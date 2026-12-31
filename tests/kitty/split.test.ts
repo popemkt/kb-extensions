@@ -1,39 +1,102 @@
-import { expect, test } from "bun:test";
-import { ANA_LOGIN, openKittyStore } from "./kb-harness.ts";
-import { KITTY_FIELDS as F } from "../../extensions/kitty/kitty/model.ts";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { KbNode } from "kb-ext-sdk";
+import { ANA_LOGIN, openKittyStore, type CallOptions, type KittyTestStore } from "./kb-harness.ts";
+import { KITTY_FIELDS as F, KITTY_TAGS as T } from "../../extensions/kitty/kitty/model.ts";
 
-test("with Trash on, an audited split can drop a share, but a raw move or delete cannot", async () => {
-  const store = await openKittyStore();
-  const call = (action: string, input: Record<string, unknown>) => store.call(ANA_LOGIN, action, input);
-  try {
-    expect((await call("node.update", {
-      id: "sys.extension.core",
-      unsetProps: [{ field: "sys.f.trash.enabled" }],
-      setProps: [{ field: "sys.f.trash.enabled", value: { t: "bool", v: true } }],
-    })).status).toBe("succeeded");
-    const shares = [{ memberId: "m.alex", weight: 1 }, { memberId: "m.sam", weight: 1 }];
-    const added = await call("ext.kitty.add", {
-      groupId: "g.stuff", description: "Dinner", origAmount: 2400, payerId: "m.sam", shares,
-    });
-    expect(added.status).toBe("succeeded");
-    const { expenseId, shareIds } = added.output as { expenseId: string; shareIds: [string, string] };
-    const [alex, sam] = shareIds;
-    expect((await call("node.update", { id: alex, parent: null })).message).toContain("detach");
-    expect((await call("node.delete", { id: alex })).message).toContain("#kitty-edit");
+const ref = (v: string) => ({ t: "ref", v });
+const sam = { memberId: "m.sam", weight: 1 };
+const alex = { memberId: "m.alex", weight: 1 };
 
-    const edit = await call("ext.kitty.edit", { expenseId, patch: { shares: [shares[1]] } });
-    expect(edit).toMatchObject({ status: "succeeded" });
-    const { editId } = edit.output as { editId: string };
-    const expense = await call("node.get", { id: expenseId, depth: 1 });
-    const { children } = (expense.output as {
-      node: { children: { id: string; props: Record<string, { v: number }[]> }[] };
-    }).node;
-    expect(children.map((row) => row.id).sort()).toEqual([sam, editId].sort());
-    expect(children.find((row) => row.id === sam)?.props[F.shareAmount]?.[0]?.v).toBe(2400);
-    expect(await call("node.restore", { id: alex })).toMatchObject({
-      status: "failed", details: { decidedBy: { plugin: "kitty", rule: "kitty.ledger-integrity" } },
+for (const backend of ["jsonl", "sqlite"] as const) for (const trash of [true, false]) {
+  describe(`${backend}, Trash ${trash ? "on" : "off"}`, () => {
+    let store: KittyTestStore;
+    const call = (id: string, input: Record<string, unknown>, opts?: CallOptions) =>
+      store.call(ANA_LOGIN, id, input, opts);
+    const get = async (id: string) =>
+      ((await call("node.get", { id, depth: 0 })).output as { node: KbNode }).node;
+    const add = async (origAmount: number) => {
+      const added = await call("ext.kitty.add", {
+        groupId: "g.stuff", description: "Dinner", origAmount, payerId: sam.memberId, shares: [alex, sam],
+      });
+      expect(added.status).toBe("succeeded");
+      return added.output as { expenseId: string; shareIds: [string, string] };
+    };
+
+    beforeAll(async () => {
+      store = await openKittyStore({ backend });
+      const field = "sys.f.trash.enabled";
+      expect((await call("node.update", {
+        id: "sys.extension.core", unsetProps: [{ field }], setProps: [{ field, value: { t: "bool", v: trash } }],
+      })).status).toBe("succeeded");
+    }, 30000);
+    afterAll(async () => store?.stop());
+
+    // The page undoes a field or tag change with node.update. It undoes a
+    // removal with node.restore or node.putBack, depending on Trash.
+    async function refused(action: string, input: Record<string, unknown>, subject: string) {
+      const script = { subject, grant: { reads: "subject", actions: [action] } };
+      const scripted = await call(action, input, { script, approved: true });
+      expect(scripted).toMatchObject({ status: "failed", code: "forbidden" });
+      for (const result of [
+        await call("node.batch", { calls: [{ action, input }] }),
+        await call(action, input),
+      ]) expect(result).toMatchObject({ status: "failed", details: { decidedBy: { plugin: "kitty" } } });
+    }
+
+    for (const cents of [1, 2400]) test(`an audited split drops a share on ${cents}¢ and undo cannot put it back`, async () => {
+      const { expenseId, shareIds: [removed, kept] } = await add(cents);
+      const { id, text, props, createdAt, updatedAt } = await get(removed);
+      const snapshot = { id, text, props, createdAt, updatedAt, children: [] };
+      expect(snapshot.props[F.shareAmount]?.[0]?.v).toBe(Math.floor(cents / 2));
+      expect((await call("node.update", { id: removed, parent: null })).message).toContain("detach");
+      expect((await call("node.delete", { id: removed })).message).toContain("#kitty-edit");
+      const edit = await call("ext.kitty.edit", { expenseId, patch: { shares: [sam] } });
+      expect(edit.status).toBe("succeeded");
+      const { editId } = edit.output as { editId: string };
+      if (trash) await refused("node.restore", { id: removed }, removed);
+      else await refused("node.putBack", { nodes: [snapshot], parent: expenseId }, expenseId);
+      const expense = await call("node.get", { id: expenseId, depth: 1 });
+      const { children } = (expense.output as { node: { children: KbNode[] } }).node;
+      expect(children.map((row) => row.id).sort()).toEqual([kept, editId].sort());
+      expect((await get(kept)).props[F.shareAmount]?.[0]?.v).toBe(cents);
+      if (cents === 1) {
+        expect((await call("ext.kitty.edit", { expenseId, patch: { origAmount: 2400 } })).status).toBe("succeeded");
+        expect((await get(kept)).props[F.shareAmount]?.[0]?.v).toBe(2400);
+      }
     });
-  } finally {
-    await store.stop();
-  }
-}, 30000);
+
+    for (const draft of [false, true]) test(`a note cannot join the split by naming a ${draft ? "draft" : "confirmed"} expense`, async () => {
+      const { expenseId } = await add(2400);
+      const parent = draft ? "draft" : expenseId;
+      if (draft) expect((await call("node.add", {
+        id: parent, text: "Draft", tags: [T.expense], parent: null,
+        props: [{ field: F.amount, value: { t: "num", v: 1 } }, { field: F.status, value: { t: "str", v: "draft" } }],
+      })).status).toBe("succeeded");
+      const id = "note." + parent;
+      const fields = [
+        { field: F.expense, value: ref(parent) },
+        { field: F.member, value: ref(alex.memberId) },
+        { field: F.shareAmount, value: { t: "num", v: draft ? 123 : 0 } },
+      ];
+      expect((await call("node.add", { id, text: "Mine", parent: expenseId, props: draft ? [] : fields })).status).toBe("succeeded");
+      const setProps = [{ field: "sys.f.type", value: ref(T.share) }, ...(draft ? fields : [])];
+      await refused("node.update", { id, setProps }, id);
+      expect((await get(id)).props["sys.f.type"]).toBeUndefined();
+      const outline = `- Extra #kitty-share\n  - Parent expense:: [[${parent}|Dinner]]\n  - Share member:: [[m.alex|Alex]]\n  - Share amount:: 0`;
+      expect(await call("node.addTree", { parent: expenseId, outline }))
+        .toMatchObject({ status: "failed", details: { decidedBy: { plugin: "kitty" } } });
+      expect((await call("node.update", { id, text: "Still mine" })).status).toBe("succeeded");
+    });
+
+    test("an edit cannot become a receipt item, even with both tags in one import", async () => {
+      const { expenseId } = await add(2400);
+      const changed = await call("ext.kitty.edit", { expenseId, patch: { origAmount: 2600 } });
+      const { editId } = changed.output as { editId: string };
+      await refused("node.update", { id: editId, setProps: [{ field: "sys.f.type", value: ref(T.item) }] }, editId);
+      const outline = `- Audit #kitty-edit #kitty-item\n  - Parent expense:: [[${expenseId}|Dinner]]\n  - Edit kind:: edit\n  - Edited via:: person\n  - Edited at:: now\n  - Changes JSON:: []`;
+      expect(await call("node.addTree", { parent: expenseId, outline }))
+        .toMatchObject({ status: "failed", details: { decidedBy: { plugin: "kitty" } } });
+      expect((await call("ext.kitty.revert", { expenseId, editId })).status).toBe("succeeded");
+    });
+  });
+}

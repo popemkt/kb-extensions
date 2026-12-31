@@ -197,10 +197,8 @@ export function kittyCommitRefusal(call: CommitCall): string | null {
         if (childBefore !== undefined && hasTag(childBefore, KITTY_TAGS.share)) {
           expensesNeedingShareSumCheck.add(before.id);
           expensesNeedingEdit.add(before.id);
-          const childAfter = afterOf(childId);
-          // Deletions of shares (e.g. during an audited split edit) have childAfter === undefined;
-          // if the share still exists, it is being reparented off its expense.
-          if (childAfter !== undefined) {
+          // With Trash on, deletion leaves the removed share directly under Trash.
+          if (afterOf(childId) !== undefined && !afterOf("sys.trash")?.children.includes(childId)) {
             return refuse("Moving a share would detach it from its expense.");
           }
         }

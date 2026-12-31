@@ -584,6 +584,7 @@ describe("Kitty ledger check", () => {
       (id) => members.find((m) => m.id === id)?.name,
     )!;
     const editBatch = buildEditExpenseBatch({
+      keepAsNotes: new Set(),
       expense: decoded,
       patch: { amount: 1200, origAmount: 1200 },
       kind: "edit",

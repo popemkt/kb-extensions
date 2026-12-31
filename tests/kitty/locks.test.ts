@@ -66,22 +66,23 @@ for (const backend of ["jsonl", "sqlite"] as const) {
         await cli(store, "action-invoke", JSON.stringify({ id: "node.update", input })),
       ]) expect(attempt.message).toContain("locked by kitty");
 
+      // A child alone must keep a row out of a permanent delete.
       if (trash) {
         await ok("field.define", { id: "f.note", name: "Note" });
         await ok("node.update", { id, setProps: [{ field: "f.note", value: { t: "str", v: "Mine" } }] });
-        await ok("node.add", { id: "child", parent: id, text: "Also mine" });
       }
+      await ok("node.add", { id: "child", parent: id, text: "Also mine" });
       const before = await balances();
       const { editId } = await ok("ext.kitty.edit", { expenseId, patch: { shares: [sam] } }) as { editId: string };
       const changes = (await get(editId)).props[F.editChanges]?.[0]?.v;
+      const dropped = await balances();
+      if (trash) await ok("node.restore", { id });
+      const restored = await get(id);
+      expect(restored.props["sys.f.type"] ?? []).not.toContainEqual({ t: "ref", v: T.share });
+      expect((await get("child")).text).toBe("Also mine");
+      expect(await balances()).toEqual(dropped);
       if (trash) {
-        const dropped = await balances();
-        await ok("node.restore", { id });
-        const restored = await get(id);
-        expect(restored.props["sys.f.type"] ?? []).not.toContainEqual({ t: "ref", v: T.share });
         expect(restored.props["f.note"]).toEqual([{ t: "str", v: "Mine" }]);
-        expect((await get("child")).text).toBe("Also mine");
-        expect(await balances()).toEqual(dropped);
         await ok("node.delete", { id });
         await ok("node.add", { id: "other", parent: null, text: "Also in Trash" });
         await ok("node.delete", { id: "other" });
@@ -91,6 +92,10 @@ for (const backend of ["jsonl", "sqlite"] as const) {
         await ok("node.purge", { ids }, { seen, approved: true });
         expect(await ok("trash.list", {})).toMatchObject({ items: [] });
         expect(await balances()).toEqual(dropped);
+      } else {
+        const { node } = await ok("node.get", { id: expenseId, depth: 2 }) as { node: { children: KbNode[] } };
+        expect(node.children).toContainEqual(expect.objectContaining({ id, children: [expect.objectContaining({ id: "child" })] }));
+        for (const field of LEDGER_FIELDS.share) expect(restored.props[field]).toBeUndefined();
       }
       expect((await get(editId)).props[F.editChanges]?.[0]?.v).toBe(changes);
       expect(JSON.parse(String(changes))).toMatchObject([

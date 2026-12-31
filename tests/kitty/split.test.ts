@@ -29,6 +29,7 @@ for (const backend of ["jsonl", "sqlite"] as const) for (const trash of [true, f
 
     beforeAll(async () => {
       store = await openKittyStore({ backend, manifest: checking });
+      expect((await call("field.define", { id: "f.note", name: "Note" })).status).toBe("succeeded");
       const field = "sys.f.trash.enabled";
       expect((await call("node.update", {
         id: "sys.extension.core", unsetProps: [{ field }], setProps: [{ field, value: { t: "bool", v: trash } }],
@@ -77,11 +78,19 @@ for (const backend of ["jsonl", "sqlite"] as const) for (const trash of [true, f
       }
     });
 
-    for (const link of ["a draft", "nothing"]) test(`a share naming ${link} needs its real expense`, async () => {
-      const duplicate = link === "a draft";
-      const { expenseId, shareIds } = await add(duplicate ? 2400 : 1);
+    if (!trash) test("a personal field alone keeps a removed share as a note", async () => {
+      const { expenseId, shareIds: [id] } = await add(2500);
+      const value = { t: "str", v: "Remember this" };
+      expect((await call("node.update", { id, setProps: [{ field: "f.note", value }] })).status).toBe("succeeded");
+      expect((await call("ext.kitty.edit", { expenseId, patch: { shares: [sam] } })).status).toBe("succeeded");
+      expect((await get(id)).props["f.note"]).toEqual([value]);
+    });
+
+    for (const position of ["first", "last", "missing link"]) test(`repair of a share with a bad link (${position})`, async () => {
+      const duplicate = position !== "missing link";
+      const { expenseId, shareIds } = await add(duplicate ? 2600 : 1);
       // An earlier Kitty let a note join a split as a second, zero share for Alex.
-      const id = duplicate ? "extra" : shareIds[0];
+      const id = duplicate ? "extra." + position : shareIds[0];
       const draft = "other." + id;
       expect((await call("node.add", {
         id: draft, text: "Draft", parent: null, tags: [T.expense],
@@ -91,7 +100,7 @@ for (const backend of ["jsonl", "sqlite"] as const) for (const trash of [true, f
       try {
         if (duplicate) {
           expect((await call("node.add", {
-            id, text: "Extra", parent: expenseId, tags: [T.share], props: [
+            id, text: "Extra", parent: expenseId, position: position === "first" ? 0 : 2, tags: [T.share], props: [
               { field: F.expense, value: ref(draft) },
               { field: F.member, value: ref(alex.memberId) },
               { field: F.shareAmount, value: { t: "num", v: 0 } },
@@ -102,6 +111,14 @@ for (const backend of ["jsonl", "sqlite"] as const) for (const trash of [true, f
         }
       } finally {
         expect((await call("extension.switch", { name: "kitty", on: true })).status).toBe("succeeded");
+      }
+      if (duplicate) {
+        for (const row of [shareIds[0], id]) {
+          expect((await call("node.update", {
+            id: row, setProps: [{ field: "f.note", value: { t: "str", v: "Mine " + row } }],
+          })).status).toBe("succeeded");
+          expect((await call("node.add", { id: "note." + row, parent: row, text: "Child " + row })).status).toBe("succeeded");
+        }
       }
       const field = F.shareAmount;
       const input = { id, unsetProps: [{ field }], setProps: [{ field, value: { t: "num", v: 123 } }] };
@@ -115,8 +132,33 @@ for (const backend of ["jsonl", "sqlite"] as const) for (const trash of [true, f
       expect((await get(id)).props[field]?.[0]?.v).toBe(0);
 
       const repair = await call("ext.kitty.edit", { expenseId, patch: { shares: [alex, sam] } });
-      expect(repair.status).toBe("succeeded");
-      expect((await get(id)).props[F.expense]).toEqual([ref(expenseId)]);
+      expect(repair.status, repair.message).toBe("succeeded");
+      const kept = await get(shareIds[0]);
+      expect(kept.props[F.expense]).toEqual([ref(expenseId)]);
+      if (!duplicate) return;
+      const { editId } = repair.output as { editId: string };
+      const children = async (parent: string) => {
+        const out = (await call("node.get", { id: parent, depth: 1 })).output as { node: { children: KbNode[] } };
+        return out.node.children.map((row) => row.id);
+      };
+      expect(await children(expenseId)).toEqual(expect.arrayContaining([...shareIds, editId]));
+      expect(kept.props[F.shareAmount]).toEqual([{ t: "num", v: 1300 }]);
+      expect(kept.props["sys.f.type"]).toContainEqual(ref(T.share));
+      expect(await children(trash ? "sys.trash" : expenseId)).toContain(id);
+      const retired = await get(id);
+      expect(retired.text).toBe("Extra");
+      expect(retired.props["sys.f.type"] ?? []).not.toContainEqual(ref(T.share));
+      if (!trash) expect(Object.keys(retired.props)).toEqual(["f.note"]);
+      for (const row of [kept, retired]) {
+        expect(row.props["f.note"]).toEqual([{ t: "str", v: "Mine " + row.id }]);
+        expect(await children(row.id)).toEqual(["note." + row.id]);
+        expect((await get("note." + row.id)).text).toBe("Child " + row.id);
+      }
+      const changes = JSON.parse(String((await get(editId)).props[F.editChanges]?.[0]?.v));
+      expect(changes).toMatchObject([{ field: "shares", previousShares: expect.arrayContaining([
+        expect.objectContaining({ id: kept.id, memberId: alex.memberId, amount: 1300 }),
+        expect.objectContaining({ id, memberId: alex.memberId, amount: 0 }),
+      ]) }]);
     }, 30000);
 
     for (const draft of [false, true]) test(`a note cannot join the split by naming a ${draft ? "draft" : "confirmed"} expense`, async () => {

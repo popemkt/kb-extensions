@@ -538,13 +538,20 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
     const previewReturn = (editId: NodeId) => {
       const back = beforeEdit(exp, editId);
       if (!back) return;
+      if (back.unchanged) {
+        setPreview(null);
+        showToast("This expense already has those values.");
+        return;
+      }
       const split = back.patch.shares.map(({ memberId, amount }) =>
         `${nameOf(memberId)} ${formatMinor(amount, baseCurrency)}`);
       const count = back.later === 1 ? "1 later edit" : `${back.later} later edits`;
+      const payer = back.patch.payerId;
+      const paidBy = payer && payer !== exp.payerId ? `${nameOf(payer)} paid ` : "";
       setPreview({
         editId,
         latestEditId: back.latestEditId,
-        text: `Takes back ${count} too. ${formatMinor(back.amount, baseCurrency)}, ${new Intl.ListFormat("en").format(split)}.`,
+        text: `Takes back ${count} too. ${paidBy}${formatMinor(back.amount, baseCurrency)}, ${new Intl.ListFormat("en").format(split)}.`,
       });
     };
     const totalWeight = exp.shares.reduce((acc, s) => acc + (s.weight ?? 1), 0) || 1;
@@ -1138,9 +1145,11 @@ export function GroupPage({ params, host }: ViewProps<KittyGroupParams>) {
                 </div>
               );
             })}
-            <p style={{ marginTop: "8px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)" }}>
-              Going back adds one edit. You can undo it here.
-            </p>
+            {latest && (
+              <p style={{ marginTop: "8px", fontSize: "var(--type-label, 11px)", color: "var(--kitty-faint)" }}>
+                Going back adds one edit. You can undo it here.
+              </p>
+            )}
           </section>
         </div>
       </div>

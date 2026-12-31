@@ -498,7 +498,19 @@ function recalculatesSplit(change: KittyEditChange) {
 }
 
 export function isExpenseEdit(record: KittyEditRecord) {
-  return record.kind === "edit" || record.kind === "revert";
+  // Earlier versions used "revert" for Undo of a void as well.
+  return (record.kind === "edit" || record.kind === "revert") && record.changes.some(
+    ({ field }) => field === "shares" || editableFields.some((key) => key === field),
+  );
+}
+
+function splitDifference(expense: KittyExpense, shares: readonly DraftShareSpec[]) {
+  const current = expense.shares;
+  if (current.length !== shares.length || shares.some((s, i) => {
+    const old = current[i];
+    return old?.expenseId !== expense.id || old.memberId !== s.memberId || (old.weight ?? 1) !== s.weight;
+  })) return "split";
+  return shares.some((s, i) => current[i]?.amount !== s.amount) ? "amounts" : null;
 }
 
 /** The first occurrence fixes the order. Older stores could have several
@@ -535,7 +547,9 @@ export function beforeEdit(expense: KittyExpense, editId: NodeId) {
       shares = computeWeightedShares(amount, rows, patch.payerId ?? expense.payerId);
     }
     if (target.id === editId) {
-      return { patch: { ...patch, shares }, amount, later, latestEditId: edits[0]!.id };
+      const unchanged = !editableFields.some((key) => patch[key] !== undefined && patch[key] !== expense[key]) &&
+        splitDifference(expense, shares) === null;
+      return { patch: { ...patch, shares }, amount, later, latestEditId: edits[0]!.id, unchanged };
     }
   }
 }
@@ -645,11 +659,8 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
     // Keep one snapshot on the split change, or on the financial change that
     // caused the recalculation. The summary then lists only what was edited.
     const snapshot = { previousShares: e.shares, nextShares };
-    if (e.shares.length !== nextShares.length || nextShares.some((s, i) => {
-      const old = e.shares[i];
-      return old?.expenseId !== e.id || old.memberId !== s.memberId || (old.weight ?? 1) !== s.weight ||
-        (financialEdit < 0 && old.amount !== s.amount);
-    })) {
+    const difference = splitDifference(e, nextShares);
+    if (difference === "split" || (difference === "amounts" && financialEdit < 0)) {
       changes.push({
         field: "shares",
         old: Object.fromEntries(current.map((s) => [s.memberId, s.weight ?? 1])),
@@ -663,7 +674,7 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
     }
   }
 
-  if (changes.length === 0 && args.kind !== "revert") return null;
+  if (changes.length === 0) return null;
 
   const calls: BatchCallItem[] = [];
 
@@ -752,7 +763,7 @@ export function buildEditExpenseBatch(args: EditExpenseBatchArgs): {
   }
 
   const editId = makeKittyNodeId("edt");
-  const summary = formatChangeSummary(changes, args.members, args.baseCurrency) || "Returned to the same values";
+  const summary = formatChangeSummary(changes, args.members, args.baseCurrency);
   const editProps: { field: string; value: PropValue }[] = [
     { field: F.expense, value: { t: "ref", v: e.id } },
     { field: F.editWhoName, value: { t: "str", v: args.whoName } },

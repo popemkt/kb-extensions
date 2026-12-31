@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { isDeepStrictEqual } from "node:util";
 import type { KbNode } from "kb-ext-sdk";
 import { ANA_LOGIN, openKittyStore, type CallOptions } from "./kb-harness.ts";
 import { KITTY_FIELDS as F, KITTY_TAGS as T, type KittyEditChange } from "../../extensions/kitty/kitty/model.ts";
-import { decodeShare } from "../../extensions/kitty/kitty/ledger.ts";
+import { beforeEdit, decodeExpense, decodeShare, isExpenseEdit } from "../../extensions/kitty/kitty/ledger.ts";
 import { computeBalances } from "../../extensions/kitty/kitty/money.ts";
 
 const chi = { memberId: "m.chi", weight: 1 };
@@ -12,21 +13,21 @@ const olderVersions = ["57028ed9", "b0ceb680"] as const;
 
 type ExpenseNode = { text: string; props: KbNode["props"]; children: KbNode[] };
 
-function expenseState(node: ExpenseNode) {
+function expenseState(node: ExpenseNode, voided = node.props[F.voided]) {
   const split = node.children.filter((row) => row.props["sys.f.type"]?.some((tag) => tag.v === T.share))
     .map((row) => decodeShare(row)!);
   const amount = Number(node.props[F.amount]?.[0]?.v);
   const payer = String(node.props[F.payer]?.[0]?.v);
   return {
     description: node.text,
-    props: node.props,
+    props: { ...node.props, [F.voided]: voided },
     amount, payer,
     currency: String(node.props[F.origCurrency]?.[0]?.v),
     rate: Number(node.props[F.fxRate]?.[0]?.v),
     original: Number(node.props[F.origAmount]?.[0]?.v),
     shares: split.map((row) => [row.memberId, row.amount, row.weight ?? 1] as const),
     balances: computeBalances(["m.alex", "m.sam", "m.chi"], [
-      { amount, payerId: payer, shares: split, kind: "expense", status: "confirmed", voided: false },
+      { amount, payerId: payer, shares: split, kind: "expense", status: "confirmed", voided: voided?.[0]?.v === true },
     ]),
   };
 }
@@ -49,15 +50,18 @@ async function openLedger(backend: "jsonl" | "sqlite", trash: boolean) {
     const { expenseId } = await ok("ext.kitty.add", {
       groupId, origAmount, payerId: "m.alex", description: "Lunch", shares: [{ ...sam, weight }, chi], ...currency,
     }) as { expenseId: string };
-    const read = async () => {
-      const { node } = await ok("node.get", { id: expenseId, depth: 1 }) as { node: ExpenseNode };
-      return expenseState(node);
-    };
+    const get = async () =>
+      (await ok("node.get", { id: expenseId, depth: 1 }) as { node: ExpenseNode }).node;
+    const read = async () => expenseState(await get());
+    const decode = (node: ExpenseNode) => decodeExpense(
+      { ...node, id: expenseId, children: node.children.map((row) => row.id) }, groupId,
+      (id) => node.children.find((row) => row.id === id), () => undefined,
+    )!;
     const edit = async (patch: Record<string, unknown>) =>
       (await ok("ext.kitty.edit", { expenseId, patch }) as { editId: string }).editId;
-    const undo = async (editId: string) =>
-      (await ok("ext.kitty.revert", { expenseId, editId }) as { editId: string }).editId;
-    return { expenseId, read, edit, undo };
+    const undo = async (editId: string, latestEditId?: string) =>
+      (await ok("ext.kitty.revert", { expenseId, editId, latestEditId }) as { editId: string }).editId;
+    return { expenseId, get, read, decode, edit, undo };
   }
   const changesOf = async (id: string) => {
     const { node } = await ok("node.get", { id, depth: 0 }) as { node: KbNode };
@@ -185,6 +189,48 @@ for (const backend of ["jsonl", "sqlite"] as const) for (const trash of ["off", 
         expect(await read()).toEqual(before);
       });
 
+      test("57028ed9's Undo of a void stays visible without taking the amount's Undo button", async () => {
+        const { expenseId, get, decode, edit, undo } = await ledger.add(705, 1);
+        const amount = await edit({ amount: 800 });
+        const voided = await ledger.ok("ext.kitty.void", { expenseId }) as { editId: string };
+        const restored = await ledger.ok("ext.kitty.restore", { expenseId }) as { editId: string };
+        // The old toast called revert. Its only change was voided: true → false.
+        await ledger.seedHistory(async () => {
+          await ledger.ok("node.update", {
+            id: restored.editId, unsetProps: [{ field: F.editKind }],
+            setProps: [
+              { field: F.editKind, value: { t: "str", v: "revert" } },
+              { field: F.editPrompt, value: { t: "str", v: "Reverted: Voided" } },
+              { field: F.revertsEdit, value: { t: "ref", v: voided.editId } },
+            ],
+          });
+        });
+        const node = await get();
+        const expense = decode(node);
+        expect(expense.edits.map((e) => e.kind)).toEqual(["revert", "void", "edit"]);
+        expect(expense.edits.filter(isExpenseEdit).map((e) => e.id)).toEqual([amount]);
+        expect(isExpenseEdit({ ...expense.edits[0]!, changes: [] })).toBe(false);
+        expect(beforeEdit(expense, amount)).toMatchObject({ later: 0, latestEditId: amount });
+        expect((await ledger.call(ANA_LOGIN, "ext.kitty.revert", { expenseId, editId: restored.editId })).status)
+          .toBe("failed");
+        expect(await get()).toEqual(node);
+        await undo(amount, amount);
+        const after = await get();
+        expect(after.props[F.amount]?.[0]?.v).toBe(705);
+        expect(after.props[F.voided]?.[0]?.v).toBe(false);
+      });
+
+      test("going back across cancelling changes reports no change and writes no record", async () => {
+        const { expenseId, get, decode, edit, undo } = await ledger.add(705, 1);
+        const editId = await edit({ amount: 800, shares: [chi] });
+        const latestEditId = await undo(editId);
+        const before = await get();
+        expect(beforeEdit(decode(before), editId)?.unchanged).toBe(true);
+        expect(await ledger.call(ANA_LOGIN, "ext.kitty.revert", { expenseId, editId, latestEditId }))
+          .toMatchObject({ status: "failed", code: "conflict", message: expect.stringContaining("already") });
+        expect(await get()).toEqual(before);
+      });
+
       test("void, restore and claims stay separate from expense edits", async () => {
         const { expenseId, read, edit, undo } = await ledger.add(705, 1);
         const first = await edit({ amount: 800 });
@@ -283,17 +329,27 @@ for (const trash of [false, true]) {
       // 256 sequences across the two Trash settings, each drawn from a
       // growing history that starts with a removal and its Undo.
       for (let sample = 0; sample < 16; sample++) {
-        const { read, edit, undo } = await ledger.add(101 + random(2900), 1 + random(3));
-        const history: { id: string; before: ReturnType<typeof expenseState> }[] = [];
-        let state = await read();
+        const { expenseId, get, edit, undo } = await ledger.add(101 + random(2900), 1 + random(3));
+        const history: { id: string; before: ExpenseNode }[] = [];
+        let node = await get();
         const remember = async (action: Promise<string>) => {
-          history.push({ id: await action, before: state });
-          state = await read();
+          history.push({ id: await action, before: node });
+          node = await get();
         };
         const goBack = async (index: number, label: string) => {
           const { id, before } = history[index]!;
-          await remember(undo(id));
-          expect(state, label).toEqual(before);
+          const latestEditId = history.at(-1)!.id;
+          // Take values and order from the actual past state but keep the
+          // current void status when computing the expected balances.
+          const expected = expenseState(before, node.props[F.voided]);
+          if (isDeepStrictEqual(expenseState(node), expected)) {
+            expect(await ledger.call(ANA_LOGIN, "ext.kitty.revert", { expenseId, editId: id, latestEditId }), label)
+              .toMatchObject({ status: "failed", code: "conflict" });
+            expect(await get(), label).toEqual(node);
+            return;
+          }
+          await remember(undo(id, latestEditId));
+          expect(expenseState(node), label).toEqual(expected);
         };
         const version = olderVersions[sample];
         if (version) await remember(edit({ origCurrency: "USD", origAmount: 1000, fxRate: 0.85 }));
@@ -306,15 +362,21 @@ for (const trash of [false, true]) {
         await goBack(0, version ?? "first removal");
         for (let step = 0; step < 8; step++) {
           const label = `sample ${sample}, step ${step}, seed ${seed}`;
-          const patch = randomEdit(state, random);
+          const patch = randomEdit(expenseState(node), random);
           await remember(edit(patch));
           if (!("description" in patch)) {
             const { id, before } = history.at(-1)!;
-            expect(await ledger.recorded(id), label).toEqual([before.shares, state.shares]);
+            expect(await ledger.recorded(id), label).toEqual([expenseState(before).shares, expenseState(node).shares]);
           }
-          await remember(edit(randomEdit(state, random)));
-          await goBack(history.length - 1, label);
-          await goBack(random(history.length - 1), label);
+          await remember(edit(randomEdit(expenseState(node), random)));
+          if (random(2)) {
+            const voided = node.props[F.voided]?.[0]?.v === true;
+            await ledger.ok(voided ? "ext.kitty.restore" : "ext.kitty.void", { expenseId });
+            node = await get();
+            expect(node.props[F.voided]?.[0]?.v).toBe(!voided);
+          }
+          const latest = history.length - 1;
+          await goBack(step % 2 === 0 ? latest : random(latest), label);
         }
       }
     } finally {

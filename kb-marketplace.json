@@ -26,7 +26,7 @@
       "source": {
         "github": "popemkt/kb-extensions",
         "path": "extensions/rating",
-        "rev": "2c5e6f537371da3dd243072d0021f2950caf3ff7"
+        "rev": "bb3a548e834f40c620e1418fd1d625540e720b3c"
       }
     },
     {
@@ -49,11 +49,11 @@
     },
     {
       "name": "kitty",
-      "description": "Shared group expenses with rules-first AI capture, receipt scan, audit trail, and minimal settle-up.",
+      "description": "Share expenses, scan receipts and settle up. Kitty requires kb protocol 21 or newer. Update kb first.",
       "source": {
         "github": "popemkt/kb-extensions",
         "path": "extensions/kitty",
-        "rev": "567ab320492ced6e29cb9c6def9aa259135d1907"
+        "rev": "36d4aed206732c0e69a771ee2c76179be794fcca"
       }
     },
     {

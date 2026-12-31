@@ -1,5 +1,6 @@
 import type { KbNode, NodeId, ValidationWrite } from "kb-ext-sdk";
 import {
+  expenseRows,
   expenseStatusOf,
   nodeHasTag as hasTag,
   numPropOf as numProp,
@@ -33,9 +34,14 @@ function edited(before: KbNode, after: KbNode, fields: readonly NodeId[]) {
 export function kittyRefusal({ before: { get }, after: afterOf, writes }: ValidationWrite): string | null {
   const audits = new Map<NodeId, NodeId>();
   const needsAudit = new Set<NodeId>();
-  const totals = new Set<NodeId>();
+  const expenses = new Set<NodeId>();
 
   for (const { before, after } of writes) {
+    if (after) {
+      const kinds = Object.values(T).filter((tag) => hasTag(after, tag));
+      if (kinds.length > 1 && kinds.some((tag) => !hasTag(before, tag)))
+        return refuse(`Row ${after.id} cannot have two Kitty tags.`);
+    }
     if (before && hasTag(before, T.edit)) {
       // Adding a child changes kb's bookkeeping, not the audit record.
       if (!after || !hasTag(after, T.edit) || edited(before, after, LEDGER_FIELDS.edit))
@@ -79,26 +85,6 @@ export function kittyRefusal({ before: { get }, after: afterOf, writes }: Valida
       if (wasConfirmed && !hasTag(after, T.expense))
         return refuse(`Confirmed expense ${before.id} cannot have its #kitty-expense tag removed.`);
       if (wasConfirmed && after && edited(before, after, LEDGER_FIELDS.expense)) needsAudit.add(before.id);
-      const kept = new Set(after?.children);
-      for (const id of before.children) {
-        if (kept.has(id)) continue;
-        const child = get(id);
-        if (hasTag(child, T.edit)) return refuse(`Edit record ${id} is immutable and cannot be detached.`);
-        if (!wasConfirmed || !hasTag(child, T.share)) continue;
-        // With Trash on, deletion leaves the removed share directly under Trash.
-        if (afterOf(id) && !afterOf("sys.trash")?.children.includes(id))
-          return refuse("Moving a share would detach it from its expense.");
-        needsAudit.add(before.id);
-        totals.add(before.id);
-      }
-      if (wasConfirmed && after) {
-        const old = new Set(before.children);
-        for (const id of after.children)
-          if (!old.has(id) && hasTag(afterOf(id), T.share)) {
-            needsAudit.add(before.id);
-            totals.add(before.id);
-          }
-      }
     }
 
     if (after && hasTag(after, T.item) && (!hasTag(before, T.item) || changed(before, after, F.itemAmount))) {
@@ -118,8 +104,7 @@ export function kittyRefusal({ before: { get }, after: afterOf, writes }: Valida
       const fx = numProp(after, F.fxRate);
       if ((fresh || changed(before, after, F.fxRate)) && fx !== undefined && (!Number.isFinite(fx) || fx <= 0))
         return refuse(`Expense ${after.id} FX rate must be a positive number.`);
-      if (confirmed(after) && (!confirmed(before) || changed(before, after, F.amount) || changed(before, after, F.kind)))
-        totals.add(after.id);
+      expenses.add(after.id);
     }
 
     const wasShare = hasTag(before, T.share);
@@ -136,65 +121,59 @@ export function kittyRefusal({ before: { get }, after: afterOf, writes }: Valida
         return refuse(`Share ${after.id} exact amount must be a non-negative integer.`);
       if ((!wasShare || changed(before, after, F.member)) && refProp(after, F.member) === undefined)
         return refuse(`Share ${after.id} must reference a #kitty-member.`);
-      if ((!wasShare || changed(before, after, F.expense)) && refProp(after, F.expense) === undefined)
-        return refuse(`Share ${after.id} must reference its parent expense (${F.expense}).`);
+      const parentId = refProp(after, F.expense);
+      if (!wasShare || changed(before, after, F.expense)) {
+        const parent = parentId && afterOf(parentId);
+        if (!parent || !hasTag(parent, T.expense) || !parent.children.includes(after.id))
+          return refuse(`Share ${after.id} must be under the expense it names (${F.expense}).`);
+      }
+      if (parentId) expenses.add(parentId);
     }
-    if (wasShare || isShare) {
-      if (before && after && wasShare === isShare && !edited(before, after, LEDGER_FIELDS.share)) continue;
-      const old = wasShare ? refProp(before, F.expense) : undefined;
-      const next = isShare ? refProp(after, F.expense) : undefined;
-      for (const id of [old, next]) {
-        if (!id) continue;
-        if (confirmed(get(id))) needsAudit.add(id);
-        if (!after || old !== next || changed(before, after, F.shareAmount)) totals.add(id);
+    if (wasShare && before) {
+      const old = refProp(before, F.expense);
+      if (old) {
+        expenses.add(old);
+        if (!after || !isShare || edited(before, after, LEDGER_FIELDS.share)) needsAudit.add(old);
       }
     }
   }
 
-  for (const id of needsAudit) {
-    if (!afterOf(id)?.children.some((child) => audits.get(child) === id))
-      return refuse(`Confirmed expense ${id} cannot be changed without a #kitty-edit record in the same transaction.`);
-  }
-
-  // A changed split must still account for the whole expense.
-  for (const expenseId of totals) {
-    const afterExp = afterOf(expenseId);
-    if (!afterExp || !confirmed(afterExp)) continue;
-
-    const expenseAmount = numProp(afterExp, F.amount);
-    if (expenseAmount === undefined || !Number.isInteger(expenseAmount) || expenseAmount <= 0) {
-      return refuse(`Confirmed expense ${expenseId} must have a positive integer amount.`);
-    }
-
-    const shareNodes: KbNode[] = [];
-    for (const childId of afterExp.children) {
-      const child = afterOf(childId);
-      if (child !== undefined && hasTag(child, T.share)) {
-        shareNodes.push(child);
+  // A zero share changes who pays on the next edit even when today's sum is unchanged.
+  for (const id of expenses) {
+    const before = get(id);
+    const after = afterOf(id);
+    if (!after) continue;
+    const previous = before && hasTag(before, T.expense) ? expenseRows(before, get) : undefined;
+    const { shares } = expenseRows(after, afterOf);
+    const splitChanged = !previous || JSON.stringify(previous.shares) !== JSON.stringify(shares);
+    if (previous) {
+      const kept = new Set(after.children);
+      if (previous.edits.some((edit) => !kept.has(edit.id)))
+        return refuse(`Edit record on ${id} is immutable and cannot be detached.`);
+      if (confirmed(before)) {
+        for (const share of previous.shares)
+          if (!kept.has(share.id) && afterOf(share.id) && !afterOf("sys.trash")?.children.includes(share.id))
+            return refuse("Moving a share would detach it from its expense.");
+        if ((splitChanged || needsAudit.has(id)) && !after.children.some((child) => audits.get(child) === id))
+          return refuse(`Confirmed expense ${id} cannot be changed without a #kitty-edit record in the same transaction.`);
       }
     }
+    if (!confirmed(after) || (confirmed(before) && !splitChanged && !changed(before, after, F.amount) && !changed(before, after, F.kind))) continue;
 
-    if (shareNodes.length === 0) {
-      return refuse(`Confirmed expense ${expenseId} must have at least one #kitty-share child.`);
+    const amount = numProp(after, F.amount);
+    if (amount === undefined || !Number.isInteger(amount) || amount <= 0)
+      return refuse(`Confirmed expense ${id} must have a positive integer amount.`);
+    if (shares.length === 0)
+      return refuse(`Confirmed expense ${id} must have at least one #kitty-share child.`);
+    let sum = 0;
+    for (const share of shares) {
+      if (!Number.isInteger(share.amount) || share.amount < 0)
+        return refuse(`Share ${share.id} on expense ${id} has an invalid amount.`);
+      sum += share.amount;
     }
-
-    let shareSum = 0;
-    for (const share of shareNodes) {
-      const amt = numProp(share, F.shareAmount);
-      if (amt === undefined || !Number.isInteger(amt) || amt < 0) {
-        return refuse(`Share ${share.id} on expense ${expenseId} has an invalid amount.`);
-      }
-      shareSum += amt;
-    }
-
-    if (shareSum !== expenseAmount) {
-      return refuse(`Shares on expense ${expenseId} sum to ${shareSum}, expected ${expenseAmount}.`);
-    }
-
-    const kind = strProp(afterExp, F.kind);
-    if (kind === "transfer" && shareNodes.length !== 1) {
-      return refuse(`Settle-up transfer ${expenseId} must have exactly one share (got ${shareNodes.length}).`);
-    }
+    if (sum !== amount) return refuse(`Shares on expense ${id} sum to ${sum}, expected ${amount}.`);
+    if (strProp(after, F.kind) === "transfer" && shares.length !== 1)
+      return refuse(`Settle-up transfer ${id} must have exactly one share (got ${shares.length}).`);
   }
 
   return null;

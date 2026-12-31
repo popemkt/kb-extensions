@@ -123,6 +123,7 @@ async function makeCannedAgentEntry(kbSrc: string, cannedAi: (input: unknown) =>
 }
 
 export async function openKittyStore(opts: {
+  readonly backend?: "jsonl" | "sqlite";
   readonly people?: readonly string[];
   readonly local?: boolean;
   readonly seedGroup?: boolean;
@@ -151,6 +152,13 @@ export async function openKittyStore(opts: {
   activeCleanups.add(cleanup);
 
   try {
+    if (opts.backend) {
+      const runtime = join(kbSrc, "packages/app/runtime/src");
+      const { createStore } = await import(join(runtime, "store-selection.ts"));
+      const { bunFileSystemLayer } = await import(join(runtime, "platform.ts"));
+      await mkdir(root);
+      await Effect.runPromise(createStore(root, opts.backend).pipe(Effect.provide(bunFileSystemLayer)));
+    }
     const extDir = join(root, ".kb", "extensions");
     await mkdir(extDir, { recursive: true });
     await cp(join(KITTY_DIR, "kitty.ts"), join(extDir, "kitty.ts"));
